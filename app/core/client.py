@@ -40,6 +40,62 @@ class FsmAuthError(FsmException):
     """Raised when authentication fails."""
 
 
+class FsmUpstreamBlockedError(FsmException):
+    """Raised when FSM upstream blocks requests (e.g. Azure Front Door WAF or app_update_required)."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: str = "waf_blocked",
+        host: str = "",
+        retry_after_seconds: int = 60,
+        azure_ref: str | None = None,
+    ):
+        super().__init__(message)
+        self.reason = reason
+        self.host = host
+        self.retry_after_seconds = max(1, int(retry_after_seconds))
+        self.azure_ref = azure_ref
+
+
+def _detect_upstream_block(resp: httpx.Response) -> tuple[str, str, str | None] | None:
+    """Detects non-auth upstream blocks (Azure Front Door WAF, mobile app version gate).
+
+    Returns (reason, human_message, azure_ref) if blocked, otherwise None.
+    """
+    if resp.status_code != 403:
+        return None
+
+    azure_ref = resp.headers.get("x-azure-ref")
+    content_type = (resp.headers.get("content-type") or "").lower()
+    body = resp.text or ""
+    body_lower = body.lower()
+
+    if "app_update_required" in body_lower:
+        return (
+            "app_update_required",
+            "FSM Mobile API verlangt eine neuere App-Version (app_update_required).",
+            azure_ref,
+        )
+
+    if azure_ref and ("text/html" in content_type or "the request is blocked" in body_lower):
+        return (
+            "waf_blocked",
+            "Anfrage durch Azure Front Door WAF blockiert (403).",
+            azure_ref,
+        )
+
+    if "the request is blocked" in body_lower and "text/html" in content_type:
+        return (
+            "waf_blocked",
+            "Anfrage durch Upstream-WAF blockiert (403).",
+            azure_ref,
+        )
+
+    return None
+
+
 class FsmApiError(FsmException):
     """Raised when FSM API returns an HTTP error."""
 
@@ -92,6 +148,105 @@ class FSMClient:
         self._auth_lock = asyncio.Lock()
         self._token_obtained_at: float | None = None
         self._refresh_task: asyncio.Task[None] | None = None
+        self._circuit_state: dict[str, dict[str, Any]] = {}
+
+    def _check_circuit(self, host: str) -> None:
+        """Raises FsmUpstreamBlockedError immediately if the circuit breaker is open for host."""
+        state = self._circuit_state.get(host)
+        if not state:
+            return
+        now = dt.datetime.now(dt.timezone.utc).timestamp()
+        remaining = state["open_until"] - now
+        if remaining > 0:
+            retry_after = max(1, int(remaining))
+            raise FsmUpstreamBlockedError(
+                f"FSM Upstream ({host}) temporär blockiert ({state['reason']}) – Circuit Breaker aktiv, nächster Versuch in {retry_after}s.",
+                reason=state["reason"],
+                host=host,
+                retry_after_seconds=retry_after,
+                azure_ref=state.get("azure_ref"),
+            )
+
+    def _record_upstream_block(
+        self,
+        host: str,
+        reason: str,
+        message: str,
+        azure_ref: str | None = None,
+    ) -> FsmUpstreamBlockedError:
+        """Opens/extends the exponential-backoff circuit breaker for host."""
+        now = dt.datetime.now(dt.timezone.utc).timestamp()
+        prev = self._circuit_state.get(host)
+        consecutive = (prev["consecutive_blocks"] + 1) if prev else 1
+        backoff = min(
+            settings.FSM_CIRCUIT_BREAKER_INITIAL_SECONDS * (2 ** (consecutive - 1)),
+            settings.FSM_CIRCUIT_BREAKER_MAX_SECONDS,
+        )
+        self._circuit_state[host] = {
+            "reason": reason,
+            "message": message,
+            "azure_ref": azure_ref,
+            "opened_at": now,
+            "open_until": now + backoff,
+            "consecutive_blocks": consecutive,
+        }
+        ref_suffix = f" [x-azure-ref={azure_ref}]" if azure_ref else ""
+        logger.error(
+            "FSM Circuit Breaker GEÖFFNET für %s (%s, #%s, Backoff %ss)%s: %s",
+            host,
+            reason,
+            consecutive,
+            backoff,
+            ref_suffix,
+            message,
+        )
+        return FsmUpstreamBlockedError(
+            f"{message} (Host: {host}, Backoff: {backoff}s)",
+            reason=reason,
+            host=host,
+            retry_after_seconds=backoff,
+            azure_ref=azure_ref,
+        )
+
+    def _record_upstream_success(self, host: str) -> None:
+        """Closes the circuit breaker for host after a successful upstream response."""
+        if host in self._circuit_state:
+            self._circuit_state.pop(host, None)
+            logger.info("FSM Circuit Breaker GESCHLOSSEN für %s (Upstream antwortet wieder).", host)
+
+    def reset_circuit(self, host: str | None = None) -> list[str]:
+        """Manually resets the circuit breaker for a specific host or all hosts."""
+        if host:
+            removed = [host] if self._circuit_state.pop(host, None) is not None else []
+        else:
+            removed = list(self._circuit_state.keys())
+            self._circuit_state.clear()
+        if removed:
+            logger.info("FSM Circuit Breaker manuell zurückgesetzt für: %s", ", ".join(removed))
+        return removed
+
+    def get_circuit_status(self) -> dict[str, Any]:
+        """Returns current circuit breaker status across all tracked upstream hosts."""
+        now = dt.datetime.now(dt.timezone.utc).timestamp()
+        hosts_info: dict[str, dict[str, Any]] = {}
+        any_open = False
+        for host, state in list(self._circuit_state.items()):
+            remaining = max(0, int(state["open_until"] - now))
+            is_open = remaining > 0
+            if is_open:
+                any_open = True
+            hosts_info[host] = {
+                "open": is_open,
+                "reason": state["reason"],
+                "message": state["message"],
+                "azure_ref": state.get("azure_ref"),
+                "retry_after_seconds": remaining,
+                "consecutive_blocks": state["consecutive_blocks"],
+            }
+        return {
+            "blocked": any_open,
+            "hosts": hosts_info,
+        }
 
     async def get_http_client(self) -> httpx.AsyncClient:
         """Returns the shared httpx.AsyncClient with connection limits and pooling."""
@@ -457,6 +612,10 @@ class FSMClient:
             bff_base = (settings.FSM_BFF_URL or f"{self.portal_url}/bff/api").rstrip("/")
             url = f"{bff_base}/{normalized_path}"
 
+        target_host = urllib.parse.urlparse(url).hostname or ""
+        if target_host:
+            self._check_circuit(target_host)
+
         headers, token_used = await self._build_headers()
         if headers_override:
             headers.update(headers_override)
@@ -472,6 +631,13 @@ class FSMClient:
                 data=data,
                 headers=headers,
             )
+
+            # WAF-Block / Mobile-App-Versionssperre VOR Auth-Handling erkennen,
+            # damit kein sinnloser auto_login()-Sturm ausgelöst wird.
+            upstream_block = _detect_upstream_block(resp)
+            if upstream_block is not None:
+                reason, block_msg, azure_ref = upstream_block
+                raise self._record_upstream_block(target_host, reason, block_msg, azure_ref=azure_ref)
 
             # Check for Auth failure (401, 403 oder Redirect zur Login-Seite) -> auto re-login
             is_auth_failure = (
@@ -502,6 +668,9 @@ class FSMClient:
             if is_auth_failure and not retry_on_401:
                 logger.error("FSM API: Authentifizierungsfehler nach Re-Login (%s) auf %s", resp.status_code, url)
                 raise FsmAuthError(f"FSM Authentifizierungsfehler ({resp.status_code}) auf {url}")
+
+            if target_host:
+                self._record_upstream_success(target_host)
 
             if resp.status_code >= 400:
                 err_text = resp.text

@@ -43,6 +43,14 @@ class Settings(BaseSettings):
         default=41400,
         description="Proactive re-login threshold for tokes older than this (default: 11.5h, 30 min before the 12h cache TTL)",
     )
+    FSM_CIRCUIT_BREAKER_INITIAL_SECONDS: int = Field(
+        default=60,
+        description="Initial backoff in seconds when upstream WAF / client block is detected",
+    )
+    FSM_CIRCUIT_BREAKER_MAX_SECONDS: int = Field(
+        default=900,
+        description="Maximum backoff in seconds for exponential circuit breaker on repeated upstream blocks",
+    )
     FSM_DEFAULT_LEISTUNGSART_ID: str = Field(
         default="4330ec51-91b9-45f1-a3fb-88179db000ce",
         description="Standard Leistungsart-UUID for calendar blocks",

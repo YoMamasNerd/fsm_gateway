@@ -23,6 +23,7 @@ from app.core.client import (
     FsmAuthError,
     FsmConfigError,
     FsmException,
+    FsmUpstreamBlockedError,
     fsm_client,
 )
 from app.core.config import settings
@@ -202,6 +203,35 @@ async def fsm_api_exception_handler(request: Request, exc: FsmApiError):
     )
 
 
+@app.exception_handler(FsmUpstreamBlockedError)
+async def fsm_upstream_blocked_exception_handler(request: Request, exc: FsmUpstreamBlockedError):
+    client_ip = request.client.host if request.client else ""
+    details = {
+        "reason": exc.reason,
+        "host": exc.host,
+        "retry_after_seconds": exc.retry_after_seconds,
+        "azure_ref": exc.azure_ref,
+    }
+    metrics_collector.record_error(
+        method=request.method,
+        path=request.url.path,
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        error_type="FsmUpstreamBlockedError",
+        message=str(exc),
+        details=details,
+        client_ip=client_ip,
+    )
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        headers={"Retry-After": str(exc.retry_after_seconds)},
+        content={
+            "detail": str(exc),
+            "error_type": "FsmUpstreamBlockedError",
+            **details,
+        },
+    )
+
+
 @app.exception_handler(FsmException)
 async def fsm_generic_exception_handler(request: Request, exc: FsmException):
     client_ip = request.client.host if request.client else ""
@@ -316,6 +346,7 @@ async def healthcheck() -> dict[str, Any]:
             if fsm_client._token_obtained_at is not None
             else None
         ),
+        "upstream_circuit": fsm_client.get_circuit_status(),
         "cache_stats": {
             "hits_total": metrics_collector.cache_hits_total,
             "misses_total": metrics_collector.cache_misses_total,

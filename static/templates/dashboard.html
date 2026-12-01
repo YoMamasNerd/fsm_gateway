@@ -241,6 +241,20 @@
     </nav>
 
     <div class="container-fluid px-2 px-sm-3 px-md-4">
+        <!-- Upstream WAF / Circuit Breaker Alert Banner -->
+        <div id="wafAlertBanner" class="alert alert-danger d-none align-items-center justify-content-between gap-3 mb-3 py-2 px-3 rounded-3 border border-danger border-opacity-50" role="alert">
+            <div class="d-flex align-items-center gap-2 small">
+                {{icon:shield-alert}}
+                <div>
+                    <strong class="me-1">FSM Upstream blockiert (Circuit Breaker aktiv):</strong>
+                    <span id="wafAlertDetails"></span>
+                </div>
+            </div>
+            <button type="button" class="btn btn-sm btn-outline-light rounded-pill px-3 flex-shrink-0" onclick="resetUpstreamCircuit()">
+                Circuit zurücksetzen
+            </button>
+        </div>
+
         <!-- Time Range Selector (Mobile / Tablet) -->
         <div class="d-flex d-lg-none justify-content-between align-items-center mb-3">
             <span class="small text-secondary fw-medium">Zeitraum</span>
@@ -713,11 +727,72 @@
             }).join('');
         }
 
+        function updateCloudCircuitStatus(cloudStatus) {
+            const dot = document.getElementById('cloudStatusDot');
+            const badge = document.getElementById('cloudStatusBadge');
+            const banner = document.getElementById('wafAlertBanner');
+            const details = document.getElementById('wafAlertDetails');
+            if (!cloudStatus) return;
+
+            const circuit = cloudStatus.circuit || { blocked: false, hosts: {} };
+            if (circuit.blocked) {
+                if (dot) {
+                    dot.style.backgroundColor = '#ef4444';
+                    dot.style.boxShadow = '0 0 8px #ef4444';
+                }
+                if (badge) {
+                    badge.textContent = 'FSM Upstream Blockiert';
+                    badge.classList.remove('text-secondary');
+                    badge.classList.add('text-danger', 'fw-semibold');
+                }
+                if (banner && details) {
+                    const openHosts = Object.entries(circuit.hosts || {})
+                        .filter(([, h]) => h.open)
+                        .map(([host, h]) => {
+                            const ref = h.azure_ref ? ` · Ref: ${h.azure_ref}` : '';
+                            return `${host} (${h.reason}, Retry in ${h.retry_after_seconds}s${ref})`;
+                        });
+                    details.textContent = openHosts.join(' | ') || 'Upstream-Anfragen pausiert.';
+                    banner.classList.remove('d-none');
+                    banner.classList.add('d-flex');
+                }
+            } else {
+                if (dot) {
+                    const color = cloudStatus.authenticated ? '#10b981' : '#f59e0b';
+                    dot.style.backgroundColor = color;
+                    dot.style.boxShadow = `0 0 8px ${color}`;
+                }
+                if (badge) {
+                    badge.textContent = cloudStatus.authenticated ? 'FSM Cloud Verbunden' : 'FSM Nicht Angemeldet';
+                    badge.classList.remove('text-danger', 'fw-semibold');
+                    badge.classList.add('text-secondary');
+                }
+                if (banner) {
+                    banner.classList.add('d-none');
+                    banner.classList.remove('d-flex');
+                }
+            }
+        }
+
+        async function resetUpstreamCircuit() {
+            try {
+                const res = await fetch('/dashboard/api/circuit/reset', { method: 'POST' });
+                if (res.ok) {
+                    lastLiveFeedHash = null;
+                    await loadLiveFeed();
+                }
+            } catch (err) {
+                console.error('Fehler beim Zurücksetzen des Circuit Breakers:', err);
+            }
+        }
+
         async function loadLiveFeed() {
             try {
                 const res = await fetch('/dashboard/api/live');
                 if (!res.ok) return;
                 const data = await res.json();
+
+                updateCloudCircuitStatus(data.cloud_status);
 
                 const hash = JSON.stringify({ r: data.recent || [], e: data.recent_errors || [] });
                 if (hash === lastLiveFeedHash) {

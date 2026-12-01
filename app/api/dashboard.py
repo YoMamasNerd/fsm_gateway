@@ -274,6 +274,7 @@ async def get_dashboard_stats(
     cloud_status = {
         "authenticated": bool(token),
         "cached_entities_count": await cache.size(),
+        "circuit": fsm_client.get_circuit_status(),
     }
 
     return {
@@ -299,6 +300,7 @@ async def get_dashboard_live(
     cloud_status = {
         "authenticated": bool(token),
         "cached_entities_count": await cache.size(),
+        "circuit": fsm_client.get_circuit_status(),
     }
     return {
         "live": live,
@@ -341,6 +343,27 @@ async def dashboard_clear_cache(
         "success": True,
         "message": f"Gateway-Cache erfolgreich geleert ({count_before} Einträge gelöscht).",
         "cleared_count": count_before,
+    }
+
+
+@router.post("/dashboard/api/circuit/reset", summary="Reset Upstream Circuit Breaker")
+async def dashboard_reset_circuit(
+    fsm_dash_auth: str | None = Cookie(None),
+    authorization: str | None = Header(None),
+) -> dict[str, Any]:
+    """Resets the FSM upstream circuit breaker for all blocked hosts."""
+    if not _is_authenticated(fsm_dash_auth, authorization):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Nicht authentifiziert")
+
+    reset_hosts = fsm_client.reset_circuit()
+    return {
+        "success": True,
+        "reset_hosts": reset_hosts,
+        "message": (
+            f"Circuit Breaker zurückgesetzt für: {', '.join(reset_hosts)}"
+            if reset_hosts
+            else "Kein aktiver Circuit Breaker vorhanden."
+        ),
     }
 
 

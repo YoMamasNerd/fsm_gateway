@@ -6,7 +6,7 @@ import httpx
 import pytest
 import respx
 
-from app.core.client import FSMClient
+from app.core.client import BROWSER_USER_AGENT, FSMClient
 
 
 @pytest.mark.asyncio
@@ -66,6 +66,32 @@ async def test_auto_login_flow():
     token = await client.auto_login(email="test@user.de", password="password123")
     assert token == "final-fsm-bearer-token-abc"
     assert await client.get_auth_token() == "final-fsm-bearer-token-abc"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_request_uses_browser_user_agent():
+    """Regressionstest: FSM blockiert Nicht-Browser-User-Agents seit 01.12.2026
+    auf Azure-Front-Door-Ebene mit 403 ("The request is blocked.").
+    API-Requests muessen deshalb einen Browser-UA senden (wie der Login-Flow)."""
+    client = FSMClient(
+        base_url="https://api.fahrschulmanager.de",
+        auth_token="valid-token",
+    )
+
+    route = respx.get("https://api.fahrschulmanager.de/v1/lehrer/fahrlehrer").respond(
+        status_code=200,
+        json=[{"id": "fl-1", "vorname": "Max", "nachname": "Mustermann"}],
+    )
+
+    res = await client.request("GET", "v1/lehrer/fahrlehrer")
+    assert isinstance(res, list)
+
+    sent_ua = route.calls.last.request.headers["user-agent"]
+    assert sent_ua == BROWSER_USER_AGENT
+    assert sent_ua.startswith("Mozilla/5.0")
+    assert "python-httpx" not in sent_ua
+    assert "FSM-Gateway" not in sent_ua
 
 
 @pytest.mark.asyncio

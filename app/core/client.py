@@ -27,6 +27,14 @@ CACHE_KEY_API_KEY = "fsm:api_key"
 CACHE_KEY_FAHRLEHRER = "fsm:fahrlehrer:active"
 BERLIN_TZ = zoneinfo.ZoneInfo("Europe/Berlin")
 
+# FSM blockiert seit 01.12.2026 Nicht-Browser-User-Agents auf Azure-Front-Door-Ebene
+# mit HTTP 403 ("The request is blocked."). Alle Requests gegen login.fahren-lernen.de
+# und portal.fahrschulmanager.de muessen deshalb einen Browser-UA senden.
+BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/120.0.0.0 Safari/537.36"
+)
+
 
 class FsmException(Exception):
     """Base exception for FSM errors."""
@@ -260,7 +268,7 @@ class FSMClient:
                 ),
                 follow_redirects=True,
                 headers={
-                    "User-Agent": "FSM-Gateway/1.0",
+                    "User-Agent": BROWSER_USER_AGENT,
                     "Referer": f"{self.portal_url}/",
                     "Accept": "application/json, text/plain, */*",
                 },
@@ -374,7 +382,7 @@ class FSMClient:
                 follow_redirects=False,
                 timeout=httpx.Timeout(self.timeout, connect=10.0),
                 headers={
-                    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+                    "User-Agent": BROWSER_USER_AGENT,
                 },
             ) as session:
                 state = (
@@ -581,7 +589,7 @@ class FSMClient:
         headers = {
             "Accept": "application/json, text/plain, */*",
             "Referer": f"{self.portal_url}/",
-            "User-Agent": "FSM-Gateway/1.0",
+            "User-Agent": BROWSER_USER_AGENT,
         }
         if token:
             headers["Authorization"] = token if token.startswith("Bearer ") else f"Bearer {token}"

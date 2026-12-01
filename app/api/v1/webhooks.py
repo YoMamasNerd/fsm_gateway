@@ -5,10 +5,11 @@ from __future__ import annotations
 import datetime as dt
 import logging
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Request, Response, status
 
 from app.core.cache import cache
-from app.core.client import fsm_client
+from app.core.client import FsmException, fsm_client
+from app.core.outbox import is_transient_fsm_error, outbox_queue, resolve_outbox_mode
 from app.schemas.webhooks import SumUpWebhookEvent, SumUpWebhookResponse
 
 logger = logging.getLogger("fsm_gateway.api.webhooks")
@@ -21,7 +22,11 @@ router = APIRouter(prefix="/webhooks", tags=["Webhooks"])
     summary="SumUp Webhook Empfänger",
     description="Empfängt SumUp Kartenzahlungen und bucht sie idempotent im FSM-Leistungskonto des Schülers ein.",
 )
-async def handle_sumup_webhook(payload: SumUpWebhookEvent) -> SumUpWebhookResponse:
+async def handle_sumup_webhook(
+    request: Request,
+    response: Response,
+    payload: SumUpWebhookEvent,
+) -> SumUpWebhookResponse:
     event_key = payload.resource_id or payload.id
     logger.info("SumUp Webhook empfangen: Key=%s, Typ=%s, Betrag=%s", event_key, payload.event_type, payload.amount)
 
@@ -80,15 +85,47 @@ async def handle_sumup_webhook(payload: SumUpWebhookEvent) -> SumUpWebhookRespon
         )
 
     # 2. Book payment into FSM
-    try:
-        booking_text = f"SumUp Zahlung ({payload.resource_id or payload.id or 'Webhook'})"
-        if payload.description:
-            booking_text = f"SumUp: {payload.description}"
+    booking_text = f"SumUp Zahlung ({payload.resource_id or payload.id or 'Webhook'})"
+    if payload.description:
+        booking_text = f"SumUp: {payload.description}"
+    booking_date = payload.event_time or dt.date.today().isoformat()
+    outbox_mode = resolve_outbox_mode(request.headers.get("x-outbox-mode"))
+    idempotency_key = f"sumup:{event_key}" if event_key else request.headers.get("idempotency-key")
+    job_payload = {
+        "student_uuid": str(target_student_uuid).strip(),
+        "betrag": float(amount),
+        "datum": booking_date,
+        "zahlungsart": "SumUp / Kartenzahlung",
+        "text": booking_text,
+        "belegnummer": payload.resource_id or payload.id,
+        "event_key": event_key,
+    }
 
+    if outbox_mode == "async":
+        job = await outbox_queue.enqueue(
+            "sumup_webhook_zahlung",
+            job_payload,
+            idempotency_key=idempotency_key,
+            delay_seconds=0.0,
+        )
+        response.status_code = status.HTTP_202_ACCEPTED
+        response.headers["X-Outbox-Queued"] = "1"
+        response.headers["X-Outbox-Job-Id"] = job["id"]
+        return SumUpWebhookResponse(
+            success=True,
+            action_taken="queued_payment",
+            student_uuid=str(target_student_uuid).strip(),
+            betrag=amount,
+            message=f"SumUp-Zahlung über {amount:.2f} € in Outbox-Queue eingereiht (Job {job['id']}).",
+            queued=True,
+            job_id=job["id"],
+        )
+
+    try:
         await fsm_client.create_zahlung(
             student_uuid=target_student_uuid,
             betrag=float(amount),
-            datum=payload.event_time or dt.date.today().isoformat(),
+            datum=booking_date,
             zahlungsart="SumUp / Kartenzahlung",
             text=booking_text,
             belegnummer=payload.resource_id or payload.id,
@@ -117,6 +154,31 @@ async def handle_sumup_webhook(payload: SumUpWebhookEvent) -> SumUpWebhookRespon
             student_uuid=clean_target_sid,
             betrag=amount,
             message=f"Zahlung über {amount:.2f} € für Schüler {matched_student_name or clean_target_sid} erfolgreich in FSM eingebucht.",
+        )
+    except FsmException as exc:
+        if outbox_mode == "fallback" and is_transient_fsm_error(exc):
+            job = await outbox_queue.enqueue(
+                "sumup_webhook_zahlung",
+                job_payload,
+                idempotency_key=idempotency_key,
+                last_error=str(exc),
+            )
+            response.status_code = status.HTTP_202_ACCEPTED
+            response.headers["X-Outbox-Queued"] = "1"
+            response.headers["X-Outbox-Job-Id"] = job["id"]
+            return SumUpWebhookResponse(
+                success=True,
+                action_taken="queued_payment",
+                student_uuid=str(target_student_uuid).strip(),
+                betrag=amount,
+                message=f"FSM temporär nicht erreichbar – SumUp-Zahlung in Outbox-Queue gesichert (Job {job['id']}).",
+                queued=True,
+                job_id=job["id"],
+            )
+        logger.error("Fehler beim automatischen Einbuchen der SumUp-Zahlung: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Automatisches Einbuchen fehlgeschlagen: {exc}",
         )
     except Exception as exc:
         logger.error("Fehler beim automatischen Einbuchen der SumUp-Zahlung: %s", exc)

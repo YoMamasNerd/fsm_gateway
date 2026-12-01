@@ -31,3 +31,5 @@ class SumUpWebhookResponse(BaseModel):
     student_uuid: str | None = Field(default=None, description="Matched student UUID")
     betrag: float | None = Field(default=None, description="Amount booked")
     message: str = Field(..., description="Detailed message")
+    queued: bool = Field(default=False, description="True if queued in Outbox for asynchronous retry")
+    job_id: str | None = Field(default=None, description="Outbox Job UUID if queued")

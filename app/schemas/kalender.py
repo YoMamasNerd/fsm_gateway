@@ -35,6 +35,8 @@ class TerminCreateResponse(BaseModel):
     success: bool = Field(default=True, description="Success status")
     created_ids: list[str] = Field(..., description="List of generated appointment UUIDs")
     count: int = Field(..., description="Number of created blocks")
+    queued: bool = Field(default=False, description="True if queued in Outbox for asynchronous retry")
+    job_id: str | None = Field(default=None, description="Outbox Job UUID if queued")
 
 
 class KalenderEvent(BaseModel):
@@ -73,6 +75,8 @@ class TerminActionResponse(BaseModel):
     termin_id: str | None = Field(default=None, description="Updated or affected appointment ID")
     deleted_id: str | None = Field(default=None, description="Deleted appointment ID")
     message: str | None = Field(default=None, description="Informational message")
+    queued: bool = Field(default=False, description="True if queued in Outbox for asynchronous retry")
+    job_id: str | None = Field(default=None, description="Outbox Job UUID if queued")
 
 
 class TagesbelegungResponse(BaseModel):

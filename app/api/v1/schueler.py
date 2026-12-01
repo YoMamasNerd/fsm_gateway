@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Path, Query, Request, Response, st
 from app.core.cache import cache
 from app.core.client import FsmException, fsm_client
 from app.core.config import settings
+from app.core.outbox import is_transient_fsm_error, outbox_queue, resolve_outbox_mode
 from app.schemas.ausbildung import AusbildungItem, AusbildungListResponse, KarteikarteResponse
 from app.schemas.preislisten import PreispositionenResponse, PreispositionItem
 from app.schemas.schueler import (
@@ -502,10 +503,45 @@ async def get_theorie_vorlage(
     description="Erfasst eine besuchte oder gebuchte Theoriestunde für einen Schüler in der FSM Cloud und invalidiert automatisch den Ausbildungs- und Theoriecache.",
 )
 async def create_schueler_theoriestunde(
+    request: Request,
+    response: Response,
     payload: TheoriestundeCreateRequest,
     student_uuid: str = Path(..., description="FSM Schüler-UUID"),
 ) -> dict[str, Any]:
     clean_uuid = student_uuid.strip()
+    outbox_mode = resolve_outbox_mode(request.headers.get("x-outbox-mode"))
+    idempotency_key = request.headers.get("idempotency-key")
+    job_payload = {
+        "student_uuid": clean_uuid,
+        "filiale_id": payload.fidfiliale,
+        "filiale_name": payload.filiale,
+        "fahrlehrer_id": payload.fidFahrlehrer,
+        "fahrlehrer_name": payload.fahrlehrer,
+        "systemtheoriegruppe": payload.fidSystemtheoriegruppe,
+        "kapitel": payload.kapitel,
+        "datum": payload.datum.isoformat() if hasattr(payload.datum, "isoformat") else str(payload.datum),
+        "von": payload.von.isoformat() if hasattr(payload.von, "isoformat") else str(payload.von),
+        "bis": payload.bis.isoformat() if hasattr(payload.bis, "isoformat") else str(payload.bis),
+        "minuten": payload.minuten,
+        "kurs_start_datum": (
+            payload.kurs_start_datum.isoformat()
+            if hasattr(payload.kurs_start_datum, "isoformat")
+            else payload.kurs_start_datum
+        ),
+    }
+
+    if outbox_mode == "async":
+        job = await outbox_queue.enqueue(
+            "create_theoriestunde",
+            job_payload,
+            idempotency_key=idempotency_key,
+            delay_seconds=0.0,
+        )
+        response.status_code = status.HTTP_202_ACCEPTED
+        response.headers["X-Outbox-Queued"] = "1"
+        response.headers["X-Outbox-Job-Id"] = job["id"]
+        return {"success": True, "student_uuid": clean_uuid, "queued": True, "job_id": job["id"]}
+
     try:
         # Schülerdetails holen um den Namen sicherzustellen
         details = await fsm_client.get_schueler_details(student_uuid=clean_uuid)
@@ -514,6 +550,7 @@ async def create_schueler_theoriestunde(
             vn = (details.get("vorname") or "").strip()
             nn = (details.get("nachname") or "").strip()
             student_name = f"{vn} {nn}".strip() or str(details.get("name") or "Schüler")
+        job_payload["student_name"] = student_name
 
         res = await fsm_client.create_theoriestunde(
             student_uuid=clean_uuid,
@@ -530,8 +567,21 @@ async def create_schueler_theoriestunde(
             minuten=payload.minuten,
             kurs_start_datum=payload.kurs_start_datum,
         )
-        return {"success": True, "student_uuid": clean_uuid, "result": res}
-    except (FsmException, HTTPException):
+        return {"success": True, "student_uuid": clean_uuid, "result": res, "queued": False, "job_id": None}
+    except FsmException as exc:
+        if outbox_mode == "fallback" and is_transient_fsm_error(exc):
+            job = await outbox_queue.enqueue(
+                "create_theoriestunde",
+                job_payload,
+                idempotency_key=idempotency_key,
+                last_error=str(exc),
+            )
+            response.status_code = status.HTTP_202_ACCEPTED
+            response.headers["X-Outbox-Queued"] = "1"
+            response.headers["X-Outbox-Job-Id"] = job["id"]
+            return {"success": True, "student_uuid": clean_uuid, "queued": True, "job_id": job["id"]}
+        raise
+    except HTTPException:
         raise
     except Exception as exc:
         logger.error("Fehler beim Erfassen der Theoriestunde für %s: %s", clean_uuid, exc)

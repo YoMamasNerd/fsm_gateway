@@ -12,6 +12,7 @@ from app.api.v1.schueler import _parse_german_number
 from app.core.cache import cache
 from app.core.client import FsmException, fsm_client
 from app.core.config import settings
+from app.core.outbox import is_transient_fsm_error, outbox_queue, resolve_outbox_mode
 from app.schemas.finanzen import (
     FahrstundeItem,
     FahrstundenResponse,
@@ -230,11 +231,46 @@ async def get_leistungen(
     description="Erfasst eine Kartenzahlung (SumUp), Barzahlung oder Überweisung im FSM-Leistungskonto.",
 )
 async def create_zahlung(
+    request: Request,
+    response: Response,
     student_uuid: str = Path(..., description="FSM Schüler-UUID"),
     payload: ZahlungCreateRequest = ...,
 ) -> ZahlungResponse:
     clean_uuid = student_uuid.strip()
     booking_date = payload.datum or dt.date.today().isoformat()
+    outbox_mode = resolve_outbox_mode(request.headers.get("x-outbox-mode"))
+    idempotency_key = request.headers.get("idempotency-key") or (
+        f"zahlung:{clean_uuid}:{payload.belegnummer}" if payload.belegnummer else None
+    )
+    job_payload = {
+        "student_uuid": clean_uuid,
+        "betrag": float(payload.betrag),
+        "datum": booking_date.isoformat() if hasattr(booking_date, "isoformat") else str(booking_date),
+        "zahlungsart": payload.zahlungsart,
+        "text": payload.text,
+        "belegnummer": payload.belegnummer,
+    }
+
+    if outbox_mode == "async":
+        job = await outbox_queue.enqueue(
+            "create_zahlung",
+            job_payload,
+            idempotency_key=idempotency_key,
+            delay_seconds=0.0,
+        )
+        response.status_code = status.HTTP_202_ACCEPTED
+        response.headers["X-Outbox-Queued"] = "1"
+        response.headers["X-Outbox-Job-Id"] = job["id"]
+        return ZahlungResponse(
+            success=True,
+            student_uuid=clean_uuid,
+            betrag=payload.betrag,
+            zahlungsart=payload.zahlungsart,
+            belegnummer=payload.belegnummer,
+            message=f"Zahlung von {payload.betrag:.2f} € in Outbox-Queue eingereiht (Job {job['id']}).",
+            queued=True,
+            job_id=job["id"],
+        )
 
     try:
         await fsm_client.create_zahlung(
@@ -263,7 +299,29 @@ async def create_zahlung(
             message=f"Zahlung von {payload.betrag:.2f} € erfolgreich in FSM eingebucht.",
         )
 
-    except (FsmException, HTTPException):
+    except FsmException as exc:
+        if outbox_mode == "fallback" and is_transient_fsm_error(exc):
+            job = await outbox_queue.enqueue(
+                "create_zahlung",
+                job_payload,
+                idempotency_key=idempotency_key,
+                last_error=str(exc),
+            )
+            response.status_code = status.HTTP_202_ACCEPTED
+            response.headers["X-Outbox-Queued"] = "1"
+            response.headers["X-Outbox-Job-Id"] = job["id"]
+            return ZahlungResponse(
+                success=True,
+                student_uuid=clean_uuid,
+                betrag=payload.betrag,
+                zahlungsart=payload.zahlungsart,
+                belegnummer=payload.belegnummer,
+                message=f"FSM temporär nicht erreichbar – Zahlung in Outbox-Queue gesichert (Job {job['id']}).",
+                queued=True,
+                job_id=job["id"],
+            )
+        raise
+    except HTTPException:
         raise
     except Exception as exc:
         logger.error("Fehler beim Einbuchen der Zahlung für %s: %s", clean_uuid, exc)

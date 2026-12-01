@@ -7,6 +7,7 @@ import pytest_asyncio
 from app.core.cache import cache
 from app.core.client import fsm_client
 from app.core.config import settings
+from app.core.outbox import outbox_queue
 from app.main import app
 
 
@@ -25,11 +26,16 @@ def setup_test_env(monkeypatch):
 
 @pytest_asyncio.fixture(autouse=True)
 async def clear_cache_and_client():
-    """Clear cache and reset client before each test."""
+    """Clear cache, outbox and reset client before each test."""
     await cache.clear()
+    await outbox_queue.init(":memory:")
+    await outbox_queue.clear()
+    fsm_client.reset_circuit()
     await fsm_client.set_auth_token("test-bearer-token-12345")
     yield
     await cache.clear()
+    await outbox_queue.clear()
+    fsm_client.reset_circuit()
     await fsm_client.close()
 
 

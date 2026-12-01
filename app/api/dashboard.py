@@ -22,6 +22,7 @@ from app.core.client import fsm_client
 from app.core.config import settings
 from app.core.icons import icon, substitute
 from app.core.metrics import metrics_collector
+from app.core.outbox import outbox_queue
 
 router = APIRouter(tags=["Monitoring & Dashboard"])
 
@@ -275,6 +276,7 @@ async def get_dashboard_stats(
         "authenticated": bool(token),
         "cached_entities_count": await cache.size(),
         "circuit": fsm_client.get_circuit_status(),
+        "outbox": await outbox_queue.get_stats(),
     }
 
     return {
@@ -301,12 +303,14 @@ async def get_dashboard_live(
         "authenticated": bool(token),
         "cached_entities_count": await cache.size(),
         "circuit": fsm_client.get_circuit_status(),
+        "outbox": await outbox_queue.get_stats(),
     }
     return {
         "live": live,
         "recent": recent,
         "recent_errors": recent_errors,
         "cloud_status": cloud_status,
+        "outbox_jobs": await outbox_queue.list_jobs(limit=25),
     }
 
 
@@ -365,6 +369,71 @@ async def dashboard_reset_circuit(
             else "Kein aktiver Circuit Breaker vorhanden."
         ),
     }
+
+
+@router.get("/dashboard/api/outbox", summary="Get Dashboard Outbox Queue")
+async def dashboard_get_outbox(
+    job_status: str | None = None,
+    limit: int = 50,
+    fsm_dash_auth: str | None = Cookie(None),
+    authorization: str | None = Header(None),
+) -> dict[str, Any]:
+    if not _is_authenticated(fsm_dash_auth, authorization):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Nicht authentifiziert")
+    return {
+        "stats": await outbox_queue.get_stats(),
+        "jobs": await outbox_queue.list_jobs(status=job_status, limit=limit),
+    }
+
+
+@router.post("/dashboard/api/outbox/process", summary="Process Due Outbox Jobs Now")
+async def dashboard_process_outbox(
+    fsm_dash_auth: str | None = Cookie(None),
+    authorization: str | None = Header(None),
+) -> dict[str, Any]:
+    if not _is_authenticated(fsm_dash_auth, authorization):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Nicht authentifiziert")
+    counts = await outbox_queue.process_due_jobs()
+    return {"success": True, **counts, "stats": await outbox_queue.get_stats()}
+
+
+@router.post("/dashboard/api/outbox/retry-dead-letter", summary="Retry All Dead-Letter Outbox Jobs")
+async def dashboard_retry_dead_letter(
+    fsm_dash_auth: str | None = Cookie(None),
+    authorization: str | None = Header(None),
+) -> dict[str, Any]:
+    if not _is_authenticated(fsm_dash_auth, authorization):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Nicht authentifiziert")
+    count = await outbox_queue.retry_all_dead_letter()
+    return {"success": True, "retried_count": count}
+
+
+@router.post("/dashboard/api/outbox/{job_id}/retry", summary="Retry Single Outbox Job")
+async def dashboard_retry_outbox_job(
+    job_id: str,
+    fsm_dash_auth: str | None = Cookie(None),
+    authorization: str | None = Header(None),
+) -> dict[str, Any]:
+    if not _is_authenticated(fsm_dash_auth, authorization):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Nicht authentifiziert")
+    job = await outbox_queue.retry_job(job_id.strip())
+    if not job:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job nicht gefunden oder bereits abgeschlossen.")
+    return {"success": True, "job": job}
+
+
+@router.delete("/dashboard/api/outbox/{job_id}", summary="Delete Outbox Job")
+async def dashboard_delete_outbox_job(
+    job_id: str,
+    fsm_dash_auth: str | None = Cookie(None),
+    authorization: str | None = Header(None),
+) -> dict[str, Any]:
+    if not _is_authenticated(fsm_dash_auth, authorization):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Nicht authentifiziert")
+    deleted = await outbox_queue.delete_job(job_id.strip())
+    if not deleted:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job nicht gefunden.")
+    return {"success": True, "deleted_id": job_id.strip()}
 
 
 @router.get("/dashboard", response_class=HTMLResponse, summary="Gateway Monitoring Dashboard")

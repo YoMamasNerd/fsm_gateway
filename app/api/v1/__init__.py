@@ -12,6 +12,7 @@ from app.api.v1.kalender import router as kalender_router
 from app.api.v1.kassenbuch import router as kassenbuch_router
 from app.api.v1.kontrolle import router as kontrolle_router
 from app.api.v1.kurse import router as kurse_router
+from app.api.v1.outbox import router as outbox_router
 from app.api.v1.preislisten import router as preislisten_router
 from app.api.v1.schueler import router as schueler_router
 from app.api.v1.stammdaten import router as stammdaten_router
@@ -34,6 +35,7 @@ api_v1_router.include_router(statistiken_router)
 api_v1_router.include_router(kassenbuch_router)
 api_v1_router.include_router(kontrolle_router)
 api_v1_router.include_router(webhooks_router)
+api_v1_router.include_router(outbox_router)
 api_v1_router.include_router(errors_router)
 api_v1_router.include_router(fehler_router)
 

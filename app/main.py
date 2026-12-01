@@ -28,6 +28,7 @@ from app.core.client import (
 )
 from app.core.config import settings
 from app.core.metrics import metrics_collector
+from app.core.outbox import outbox_queue
 from app.core.security import verify_gateway_api_key
 
 # Configure logging
@@ -48,6 +49,10 @@ async def lifespan(app: FastAPI):
 
     # Initialize metrics collector
     await metrics_collector.start()
+
+    # Initialize durable outbox write-queue & background retry worker
+    await outbox_queue.init()
+    await outbox_queue.start_worker()
 
     # Pre-seed token or trigger auto-login on startup in background
     if settings.FSM_AUTH_TOKEN:
@@ -79,6 +84,9 @@ async def lifespan(app: FastAPI):
                     deleted_metrics = await metrics_collector.cleanup_old_records()
                     if deleted_metrics > 0:
                         logger.info("Metrics Cleanup: %s alte Metrik-Einträge entfernt.", deleted_metrics)
+                    deleted_outbox = await outbox_queue.cleanup_old_completed()
+                    if deleted_outbox > 0:
+                        logger.info("Outbox Cleanup: %s alte abgeschlossene Jobs entfernt.", deleted_outbox)
                     last_metrics_clean = time.time()
             except asyncio.CancelledError:
                 break
@@ -91,6 +99,7 @@ async def lifespan(app: FastAPI):
 
     logger.info("🛑 FSM-Gateway wird beendet. Schließe Verbindungen...")
     cleanup_task.cancel()
+    await outbox_queue.close()
     await metrics_collector.stop()
     await fsm_client.close()
     await cache.close()
@@ -347,6 +356,7 @@ async def healthcheck() -> dict[str, Any]:
             else None
         ),
         "upstream_circuit": fsm_client.get_circuit_status(),
+        "outbox": await outbox_queue.get_stats(),
         "cache_stats": {
             "hits_total": metrics_collector.cache_hits_total,
             "misses_total": metrics_collector.cache_misses_total,

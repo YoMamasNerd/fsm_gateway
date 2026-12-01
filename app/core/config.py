@@ -156,6 +156,36 @@ class Settings(BaseSettings):
         description="Number of days to retain detailed request metrics in SQLite",
     )
 
+    # Durable Outbox / Write-Queue Settings
+    OUTBOX_ENABLED: bool = Field(
+        default=True,
+        description="Enable durable SQLite outbox fallback queue for FSM write operations",
+    )
+    OUTBOX_DB_PATH: str = Field(
+        default="data/outbox.db",
+        description="Path to SQLite outbox database file",
+    )
+    OUTBOX_POLL_INTERVAL_SECONDS: float = Field(
+        default=15.0,
+        description="Interval in seconds between background outbox worker polls",
+    )
+    OUTBOX_MAX_ATTEMPTS: int = Field(
+        default=10,
+        description="Maximum delivery attempts before moving a job to dead_letter",
+    )
+    OUTBOX_INITIAL_BACKOFF_SECONDS: int = Field(
+        default=30,
+        description="Initial retry backoff in seconds after a failed write",
+    )
+    OUTBOX_MAX_BACKOFF_SECONDS: int = Field(
+        default=1800,
+        description="Maximum exponential retry backoff in seconds (default: 30 min)",
+    )
+    OUTBOX_RETENTION_DAYS: int = Field(
+        default=30,
+        description="Number of days to retain completed outbox jobs before cleanup",
+    )
+
     # VoidAuth SSO for Dashboard
     VOIDAUTH_CLIENT_ID: str = Field(default="", description="VoidAuth OIDC Client ID")
     VOIDAUTH_CLIENT_SECRET: str = Field(default="", description="VoidAuth OIDC Client Secret")

@@ -455,6 +455,43 @@
             </div>
         </div>
 
+        <!-- Outbox Write-Queue (sichtbar bei offenen/Dead-Letter Jobs) -->
+        <div class="row g-3 mb-4" id="outboxSection" style="display: none;">
+            <div class="col-12">
+                <div class="card-custom p-0 overflow-hidden" style="border-color: rgba(245, 158, 11, 0.35);">
+                    <div class="p-3 border-bottom border-warning border-opacity-25 d-flex flex-wrap justify-content-between align-items-center gap-2" style="background: rgba(245, 158, 11, 0.06);">
+                        <h6 class="fw-semibold mb-0 text-warning d-flex align-items-center gap-2">
+                            {{icon:layers}} Outbox Write-Queue
+                            <span class="badge bg-warning text-dark rounded-pill tabular-nums" id="outboxPendingBadge">0 wartend</span>
+                            <span class="badge bg-danger rounded-pill tabular-nums d-none" id="outboxDeadBadge">0 Dead-Letter</span>
+                        </h6>
+                        <div class="d-flex gap-2">
+                            <button class="btn btn-sm btn-outline-warning rounded-pill px-3" onclick="processOutboxNow()">
+                                Jetzt verarbeiten
+                            </button>
+                            <button class="btn btn-sm btn-outline-danger rounded-pill px-3 d-none" id="btnRetryDeadLetter" onclick="retryAllDeadLetter()">
+                                Dead-Letter wiederholen
+                            </button>
+                        </div>
+                    </div>
+                    <div class="table-responsive scroller" style="max-height: 280px; overflow-y: auto;">
+                        <table class="table table-custom table-hover align-middle mb-0 small">
+                            <thead class="sticky-top" style="background: #111827;">
+                                <tr>
+                                    <th class="ps-3">Operation</th>
+                                    <th>Status</th>
+                                    <th>Versuche</th>
+                                    <th>Letzter Fehler</th>
+                                    <th class="text-end pe-3">Aktion</th>
+                                </tr>
+                            </thead>
+                            <tbody id="outboxTableBody"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+
         <!-- Fehlerprotokoll & Begründungen -->
         <div class="row g-3 mb-4" id="errorsSection" style="display: none;">
             <div class="col-12">
@@ -786,6 +823,101 @@
             }
         }
 
+        async function processOutboxNow() {
+            try {
+                const res = await fetch('/dashboard/api/outbox/process', { method: 'POST' });
+                if (res.ok) {
+                    lastLiveFeedHash = null;
+                    await loadLiveFeed();
+                }
+            } catch (err) {
+                console.error('Outbox-Verarbeitung fehlgeschlagen:', err);
+            }
+        }
+
+        async function retryAllDeadLetter() {
+            try {
+                const res = await fetch('/dashboard/api/outbox/retry-dead-letter', { method: 'POST' });
+                if (res.ok) {
+                    lastLiveFeedHash = null;
+                    await loadLiveFeed();
+                }
+            } catch (err) {
+                console.error('Dead-Letter Retry fehlgeschlagen:', err);
+            }
+        }
+
+        async function retryOutboxJob(jobId) {
+            try {
+                const res = await fetch(`/dashboard/api/outbox/${encodeURIComponent(jobId)}/retry`, { method: 'POST' });
+                if (res.ok) {
+                    lastLiveFeedHash = null;
+                    await loadLiveFeed();
+                }
+            } catch (err) {
+                console.error('Job Retry fehlgeschlagen:', err);
+            }
+        }
+
+        async function deleteOutboxJob(jobId) {
+            try {
+                const res = await fetch(`/dashboard/api/outbox/${encodeURIComponent(jobId)}`, { method: 'DELETE' });
+                if (res.ok) {
+                    lastLiveFeedHash = null;
+                    await loadLiveFeed();
+                }
+            } catch (err) {
+                console.error('Job Löschen fehlgeschlagen:', err);
+            }
+        }
+
+        function renderOutboxSection(outboxStats, outboxJobs) {
+            const sec = document.getElementById('outboxSection');
+            const tbody = document.getElementById('outboxTableBody');
+            const pendingBadge = document.getElementById('outboxPendingBadge');
+            const deadBadge = document.getElementById('outboxDeadBadge');
+            const retryDeadBtn = document.getElementById('btnRetryDeadLetter');
+            if (!sec || !tbody) return;
+
+            const stats = outboxStats || { pending: 0, processing: 0, dead_letter: 0, completed: 0 };
+            const activeCount = (stats.pending || 0) + (stats.processing || 0) + (stats.dead_letter || 0);
+            if (activeCount === 0) {
+                sec.style.display = 'none';
+                return;
+            }
+
+            sec.style.display = 'block';
+            if (pendingBadge) pendingBadge.textContent = `${(stats.pending || 0) + (stats.processing || 0)} wartend`;
+            if (deadBadge) {
+                if ((stats.dead_letter || 0) > 0) {
+                    deadBadge.textContent = `${stats.dead_letter} Dead-Letter`;
+                    deadBadge.classList.remove('d-none');
+                    if (retryDeadBtn) retryDeadBtn.classList.remove('d-none');
+                } else {
+                    deadBadge.classList.add('d-none');
+                    if (retryDeadBtn) retryDeadBtn.classList.add('d-none');
+                }
+            }
+
+            const esc = (s) => String(s || '').replace(/[&<>"']/g, m => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[m]));
+            const visibleJobs = (outboxJobs || []).filter(j => j.status !== 'completed');
+            tbody.innerHTML = visibleJobs.map(j => {
+                const badgeCls = j.status === 'dead_letter'
+                    ? 'bg-danger'
+                    : (j.status === 'processing' ? 'bg-info text-dark' : 'bg-warning text-dark');
+                return `<tr>
+                    <td class="ps-3 font-monospace text-light">${esc(j.operation)}</td>
+                    <td><span class="badge ${badgeCls}">${esc(j.status)}</span></td>
+                    <td class="text-secondary tabular-nums">${j.attempts}/${j.max_attempts}</td>
+                    <td class="text-secondary text-truncate" style="max-width: 340px;" title="${esc(j.last_error)}">${esc(j.last_error || '-')}</td>
+                    <td class="text-end pe-3 text-nowrap">
+                        <button class="btn btn-xs btn-outline-light py-0 px-2 me-1" style="font-size:0.72rem;" onclick="retryOutboxJob('${esc(j.id)}')">Retry</button>
+                        <button class="btn btn-xs btn-outline-danger py-0 px-2" style="font-size:0.72rem;" onclick="deleteOutboxJob('${esc(j.id)}')">×</button>
+                    </td>
+                </tr>`;
+            }).join('');
+        }
+
         async function loadLiveFeed() {
             try {
                 const res = await fetch('/dashboard/api/live');
@@ -793,6 +925,7 @@
                 const data = await res.json();
 
                 updateCloudCircuitStatus(data.cloud_status);
+                renderOutboxSection(data.cloud_status && data.cloud_status.outbox, data.outbox_jobs);
 
                 const hash = JSON.stringify({ r: data.recent || [], e: data.recent_errors || [] });
                 if (hash === lastLiveFeedHash) {

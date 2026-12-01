@@ -92,3 +92,5 @@ class ZahlungResponse(BaseModel):
     zahlungsart: str = Field(..., description="Payment method")
     belegnummer: str | None = Field(default=None, description="Transaction ID")
     message: str = Field(..., description="Status summary")
+    queued: bool = Field(default=False, description="True if queued in Outbox for asynchronous retry")
+    job_id: str | None = Field(default=None, description="Outbox Job UUID if queued")

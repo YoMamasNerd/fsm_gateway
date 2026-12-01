@@ -13,6 +13,7 @@ from fastapi import APIRouter, HTTPException, Path, Query, Request, Response, st
 from app.core.cache import cache
 from app.core.client import FsmException, fsm_client
 from app.core.config import settings
+from app.core.outbox import is_transient_fsm_error, outbox_queue, resolve_outbox_mode
 from app.schemas.kalender import (
     KalenderEvent,
     KalenderResponse,
@@ -249,7 +250,11 @@ async def get_kalender(
     summary="Termin oder Blocker anlegen",
     description="Erstellt einen neuen Termin/Blocker in FSM. Zeiträume > 600 Min. werden automatisch in Teilblöcke zerlegt.",
 )
-async def create_termin(payload: TerminCreateRequest) -> TerminCreateResponse:
+async def create_termin(
+    request: Request,
+    response: Response,
+    payload: TerminCreateRequest,
+) -> TerminCreateResponse:
     if payload.bis <= payload.von:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -257,6 +262,38 @@ async def create_termin(payload: TerminCreateRequest) -> TerminCreateResponse:
         )
 
     clean_fl_id = payload.fahrlehrer_id.strip()
+    outbox_mode = resolve_outbox_mode(request.headers.get("x-outbox-mode"))
+    idempotency_key = request.headers.get("idempotency-key")
+    job_payload = {
+        "fahrlehrer_id": clean_fl_id,
+        "von": payload.von.isoformat(),
+        "bis": payload.bis.isoformat(),
+        "titel": payload.titel,
+        "leistungsart_id": payload.leistungsart_id,
+        "terminart": payload.terminart,
+        "schueler_id": payload.schueler_id,
+        "fahrzeug_id": payload.fahrzeug_id,
+        "gebucht": payload.gebucht,
+    }
+
+    if outbox_mode == "async":
+        job = await outbox_queue.enqueue(
+            "create_termin",
+            job_payload,
+            idempotency_key=idempotency_key,
+            delay_seconds=0.0,
+        )
+        response.status_code = status.HTTP_202_ACCEPTED
+        response.headers["X-Outbox-Queued"] = "1"
+        response.headers["X-Outbox-Job-Id"] = job["id"]
+        return TerminCreateResponse(
+            success=True,
+            created_ids=[],
+            count=0,
+            queued=True,
+            job_id=job["id"],
+        )
+
     try:
         created_ids = await fsm_client.create_termin(
             fahrlehrer_id=clean_fl_id,
@@ -286,7 +323,26 @@ async def create_termin(payload: TerminCreateRequest) -> TerminCreateResponse:
             count=len(created_ids),
         )
 
-    except (FsmException, HTTPException):
+    except FsmException as exc:
+        if outbox_mode == "fallback" and is_transient_fsm_error(exc):
+            job = await outbox_queue.enqueue(
+                "create_termin",
+                job_payload,
+                idempotency_key=idempotency_key,
+                last_error=str(exc),
+            )
+            response.status_code = status.HTTP_202_ACCEPTED
+            response.headers["X-Outbox-Queued"] = "1"
+            response.headers["X-Outbox-Job-Id"] = job["id"]
+            return TerminCreateResponse(
+                success=True,
+                created_ids=[],
+                count=0,
+                queued=True,
+                job_id=job["id"],
+            )
+        raise
+    except HTTPException:
         raise
     except Exception as exc:
         logger.error("Fehler beim Erstellen des Termins: %s", exc)
@@ -303,11 +359,46 @@ async def create_termin(payload: TerminCreateRequest) -> TerminCreateResponse:
     description="Aktualisiert einen bestehenden Termin in FSM.",
 )
 async def update_termin(
+    request: Request,
+    response: Response,
     termin_id: str = Path(..., description="FSM Termin UUID"),
     payload: TerminUpdateRequest = ...,
 ) -> TerminActionResponse:
     clean_tid = termin_id.strip()
     clean_fl_id = payload.fahrlehrer_id.strip() if payload.fahrlehrer_id else None
+    outbox_mode = resolve_outbox_mode(request.headers.get("x-outbox-mode"))
+    idempotency_key = request.headers.get("idempotency-key")
+    job_payload = {
+        "termin_id": clean_tid,
+        "fahrlehrer_id": clean_fl_id or "",
+        "von": payload.von.isoformat(),
+        "bis": payload.bis.isoformat(),
+        "titel": payload.titel,
+        "leistungsart_id": payload.leistungsart_id,
+        "terminart": payload.terminart,
+        "schueler_id": payload.schueler_id,
+        "fahrzeug_id": payload.fahrzeug_id,
+        "gebucht": payload.gebucht,
+    }
+
+    if outbox_mode == "async":
+        job = await outbox_queue.enqueue(
+            "update_termin",
+            job_payload,
+            idempotency_key=idempotency_key,
+            delay_seconds=0.0,
+        )
+        response.status_code = status.HTTP_202_ACCEPTED
+        response.headers["X-Outbox-Queued"] = "1"
+        response.headers["X-Outbox-Job-Id"] = job["id"]
+        return TerminActionResponse(
+            success=True,
+            termin_id=clean_tid,
+            message=f"Termin-Update in Outbox-Queue eingereiht (Job {job['id']}).",
+            queued=True,
+            job_id=job["id"],
+        )
+
     try:
         success = await fsm_client.update_termin(
             termin_id=clean_tid,
@@ -331,7 +422,26 @@ async def update_termin(
             await cache.delete_prefix("fsm:kalender:")
 
         return TerminActionResponse(success=success, termin_id=clean_tid)
-    except (FsmException, HTTPException):
+    except FsmException as exc:
+        if outbox_mode == "fallback" and is_transient_fsm_error(exc):
+            job = await outbox_queue.enqueue(
+                "update_termin",
+                job_payload,
+                idempotency_key=idempotency_key,
+                last_error=str(exc),
+            )
+            response.status_code = status.HTTP_202_ACCEPTED
+            response.headers["X-Outbox-Queued"] = "1"
+            response.headers["X-Outbox-Job-Id"] = job["id"]
+            return TerminActionResponse(
+                success=True,
+                termin_id=clean_tid,
+                message=f"FSM temporär nicht erreichbar – Termin-Update in Outbox-Queue gesichert (Job {job['id']}).",
+                queued=True,
+                job_id=job["id"],
+            )
+        raise
+    except HTTPException:
         raise
     except Exception as exc:
         logger.error("Fehler beim Aktualisieren des Termins %s: %s", clean_tid, exc)
@@ -348,9 +458,33 @@ async def update_termin(
     description="Löscht einen Termin anhand seiner FSM-UUID.",
 )
 async def delete_termin(
+    request: Request,
+    response: Response,
     termin_id: str = Path(..., description="FSM UUID des zu löschenden Termins"),
 ) -> TerminActionResponse:
     clean_tid = termin_id.strip()
+    outbox_mode = resolve_outbox_mode(request.headers.get("x-outbox-mode"))
+    idempotency_key = request.headers.get("idempotency-key") or f"delete_termin:{clean_tid}"
+    job_payload = {"termin_id": clean_tid}
+
+    if outbox_mode == "async":
+        job = await outbox_queue.enqueue(
+            "delete_termin",
+            job_payload,
+            idempotency_key=idempotency_key,
+            delay_seconds=0.0,
+        )
+        response.status_code = status.HTTP_202_ACCEPTED
+        response.headers["X-Outbox-Queued"] = "1"
+        response.headers["X-Outbox-Job-Id"] = job["id"]
+        return TerminActionResponse(
+            success=True,
+            deleted_id=clean_tid,
+            message=f"Termin-Löschung in Outbox-Queue eingereiht (Job {job['id']}).",
+            queued=True,
+            job_id=job["id"],
+        )
+
     try:
         success = await fsm_client.delete_termin(termin_id=clean_tid)
 
@@ -359,7 +493,26 @@ async def delete_termin(
         await cache.delete_prefix("fsm:kalender:")
 
         return TerminActionResponse(success=success, deleted_id=clean_tid)
-    except (FsmException, HTTPException):
+    except FsmException as exc:
+        if outbox_mode == "fallback" and is_transient_fsm_error(exc):
+            job = await outbox_queue.enqueue(
+                "delete_termin",
+                job_payload,
+                idempotency_key=idempotency_key,
+                last_error=str(exc),
+            )
+            response.status_code = status.HTTP_202_ACCEPTED
+            response.headers["X-Outbox-Queued"] = "1"
+            response.headers["X-Outbox-Job-Id"] = job["id"]
+            return TerminActionResponse(
+                success=True,
+                deleted_id=clean_tid,
+                message=f"FSM temporär nicht erreichbar – Termin-Löschung in Outbox-Queue gesichert (Job {job['id']}).",
+                queued=True,
+                job_id=job["id"],
+            )
+        raise
+    except HTTPException:
         raise
     except Exception as exc:
         logger.error("Fehler beim Löschen des Termins %s: %s", clean_tid, exc)

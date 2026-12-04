@@ -28,12 +28,13 @@ router = APIRouter(tags=["Monitoring & Dashboard"])
 
 # Cookie name for dashboard authentication session
 SESSION_COOKIE_NAME = "fsm_dash_auth"
-SESSION_SECRET = settings.VOIDAUTH_CLIENT_SECRET or settings.DASHBOARD_PASSWORD or "ephemeral-fallback-secret"
+_EPHEMERAL_FALLBACK_SECRET = secrets.token_hex(32)
+SESSION_SECRET = settings.VOIDAUTH_CLIENT_SECRET or settings.DASHBOARD_PASSWORD or _EPHEMERAL_FALLBACK_SECRET
 
 
 def _generate_session_token(password: str) -> str:
     """Generates an HMAC session token derived from the dashboard password."""
-    secret = settings.DASHBOARD_PASSWORD or "ephemeral-fallback-key"
+    secret = settings.DASHBOARD_PASSWORD or _EPHEMERAL_FALLBACK_SECRET
     ts = str(int(time.time() // 86400))  # Valid for the day
     return hmac.new(secret.encode(), ts.encode(), hashlib.sha256).hexdigest()
 

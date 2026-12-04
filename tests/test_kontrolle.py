@@ -35,7 +35,7 @@ KONTROLLE_ROWS = [
         "text": "1  Fahrer/Beifahrer, Fahrzeug",
         "kosten": None,
         "geloescht": False,
-        "theoriestunde": {"fahrlehrerkuerzel": "MH", "von": "18:00", "text": "1  Fahrer/Beifahrer"},
+        "theoriestunde": {"fahrlehrerkuerzel": "AB", "von": "18:00", "text": "1  Fahrer/Beifahrer"},
     },
 ]
 

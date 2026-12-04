@@ -6,6 +6,8 @@ import httpx
 import pytest
 import respx
 
+from app.core.config import settings
+
 
 @pytest.mark.asyncio
 @respx.mock
@@ -20,7 +22,7 @@ async def test_create_kurs_success(async_client: httpx.AsyncClient):
                 "beginn": "2026-10-01T18:00:00+02:00",
                 "ende": "2026-10-08T00:00:00+02:00",
                 "theoriegruppen": ["*"],
-                "fidFiliale": "1a8f1403-93ca-4127-962b-ab7c4c917154",
+                "fidFiliale": settings.FSM_DEFAULT_FILIALE_ID,
                 "anzahlTeilnehmer": 0,
                 "maximalteilnehmer": None,
             }
@@ -47,7 +49,7 @@ async def test_create_kurs_success(async_client: httpx.AsyncClient):
     vm = body["viewModel"]
     assert vm["kennung"] == "10/26"
     assert vm["theoriegruppen"] == ["*"]
-    assert vm["fidFiliale"] == "1a8f1403-93ca-4127-962b-ab7c4c917154"
+    assert vm["fidFiliale"] == settings.FSM_DEFAULT_FILIALE_ID
     assert vm["id"] == "00000000-0000-0000-0000-000000000000"
 
 

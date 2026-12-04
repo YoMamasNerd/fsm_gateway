@@ -2,7 +2,7 @@
 
 > **Wichtiger Hinweis für jede neue Agenten-Session:**
 > Dieses Projekt ist das zentrale API-Gateway für alle Interaktionen mit dem **Fahrschulmanager (FSM)**.
-> Es wird von drei Django-Diensten auf demselben Host (App-Server) konsumiert:
+> Es wird von drei Django-Diensten auf demselben Host (`App-Server`) konsumiert:
 > 1. `schalti_termine` (Terminbuchung, Fahrlehrer, Kalender, Blocker)
 > 2. `django_rechn` (Rechnungen, unbezahlte Fahrstunden, Leistungen)
 > 3. `django_diacard` (Schülerkartei, Ausbildungsstatus, Prüfungen)
@@ -24,7 +24,7 @@
 * **HTTP-Client**: `httpx.AsyncClient` mit Verbindungs-Pooling
 * **Validierung**: Pydantic v2 (`pydantic-settings` für Config)
 * **Testing**: `pytest`, `pytest-asyncio`, `respx` (HTTPX Mocking)
-* **Deployment**: Docker & Docker Compose auf App-Server, Port `8090` / internes Netzwerk.
+* **Deployment**: Docker & Docker Compose auf dem App-Server, Port `8090` / internes Netzwerk.
 
 ---
 

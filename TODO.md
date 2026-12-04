@@ -5,7 +5,7 @@ Dieser Plan fasst alle analysierten FSM-Schnittstellen aus `schalti_termine`, `d
 ---
 
 ## 🎯 1. Ziel & Vision
-Ein zentraler, leichtgewichtiger **FastAPI-Microservice** auf App-Server, der als Single Source of Truth die gesamte Kommunikation mit der Fahrschulmanager-API übernimmt:
+Ein zentraler, leichtgewichtiger **FastAPI-Microservice** auf dem App-Server, der als Single Source of Truth die gesamte Kommunikation mit der Fahrschulmanager-API übernimmt:
 * **Zentraler Login & Session-Pooling**: Nur 1 aktiver Token / Re-Login, kein gegenseitiges Session-Abmelden der Apps.
 * **Smart Caching & Rate-Limiting**: Pufferung statischer Daten (Fahrlehrer, Stammdaten, Klassen) zur Schonung von FSM.
 * **Instant Hotfixing**: Ändert FSM ein Schema, wird nur der Gateway-Container gepatcht. Alle 3 Django-Apps (`schalti_termine`, `django_rechn`, `django_diacard`) laufen ohne Codeänderung oder Rebuild weiter.
@@ -64,7 +64,7 @@ Aus der Analyse der Repositories wurden folgende 10 Kern-Endpunkte identifiziert
                                   ┌───────────┴────────────┐
                                   │   FSM-Gateway          │
                                   │   (FastAPI Microservice│
-                                  │    auf Port 8090)    │
+                                  │    auf Port 8090)      │
                                   └─▲───────▲──────▲─────▲─┘
                                     │       │      │     │
              HTTP / Internal Docker │       │      │     └──────────────────────────┐
@@ -84,7 +84,7 @@ Aus der Analyse der Repositories wurden folgende 10 Kern-Endpunkte identifiziert
 - [x] **Schritt 1: FSM-Gateway Repo anlegen (`fsm_gateway`)**
   - FastAPI mit Pydantic v2 Models für alle Requests & Responses
   - Zentraler `FSMClient` mit Token-Cache & Auto-Login bei `401`
-  - Dockerfile & `docker-compose.yml` (Port `8090` auf dem App-Server)
+  - Dockerfile & `docker-compose.yml` (Port `8090`)
 - [x] **Schritt 2: Endpunkte implementieren & testen**
   - `/auth`, `/fahrlehrer`, `/kalender`, `/termine`
   - `/schueler/suche`, `/schueler/{id}`, `/schueler/{id}/fahrstunden`, `/schueler/{id}/leistungen`, `/schueler/{id}/zahlung`

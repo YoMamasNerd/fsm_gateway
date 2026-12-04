@@ -202,7 +202,7 @@ async def test_stammdaten_endpoints():
     transport = ASGITransport(app=app, client=("172.18.0.5", 1234))
     async with AsyncClient(transport=transport, base_url="http://test", headers=CLIENT_IP_HEADER) as client:
         # 1. Filialen
-        sample_filialen = [{"id": "fil-1", "name": "Musterstr.", "kennung": "HS", "plz": "12345", "ort": "Berlin"}]
+        sample_filialen = [{"id": "fil-1", "name": "Musterstr.", "kennung": "HS", "plz": "12345", "ort": "Musterstadt"}]
         # 2. Klassen
         sample_klassen = [{"id": "kl-1", "bezeichnung": "B", "kuerzel": "B", "fahrzeugart": "PKW"}]
         # 3. Leistungsarten
@@ -210,7 +210,7 @@ async def test_stammdaten_endpoints():
         # 4. Theoriekapitel
         sample_kapitel = {"rows": [{"data": {"id": "tk-1", "bezeichnung": "4 Schaltstelle Fahrer"}}]}
         # 5. Treffpunkte
-        sample_treffpunkte = {"rows": [{"data": {"id": "tp-1", "treffpunkt": "Fahrschule Hauptstelle", "ort": "Berlin"}}]}
+        sample_treffpunkte = {"rows": [{"data": {"id": "tp-1", "treffpunkt": "Fahrschule Hauptstelle", "ort": "Musterstadt"}}]}
 
         with respx.mock(assert_all_called=True) as respx_mock:
             respx_mock.get("https://api.fahrschulmanager.de/v1/filialen").respond(status_code=200, json=sample_filialen)
@@ -370,7 +370,7 @@ async def test_theoriestunde_creation_and_vorlage():
             "minuten": 90.0,
             "datum": "2026-08-25T00:00:00+02:00",
         }
-        sample_schueler = {"id": "stu-123", "vorname": "Felix", "nachname": "Muster"}
+        sample_schueler = {"id": "stu-123", "vorname": "Tim", "nachname": "Muster"}
         sample_created = {"id": "th-new-1", "fidKunde": "stu-123", "kapitel": "1 Persönliche Voraussetzungen"}
 
         with respx.mock(assert_all_called=True) as respx_mock:

@@ -22,7 +22,7 @@ async def test_auth_status_endpoint(async_client: httpx.AsyncClient):
     # Mock lightweight test call to verify token
     respx.get("https://api.fahrschulmanager.de/v1/lehrer/fahrlehrer").respond(
         status_code=200,
-        json=[{"id": "1", "vorname": "Jonas"}],
+        json=[{"id": "1", "vorname": "Max"}],
     )
 
     resp = await async_client.get("/v1/auth/status")
@@ -41,7 +41,7 @@ async def test_fahrlehrer_endpoint(async_client: httpx.AsyncClient):
         json=[
             {
                 "id": "11111111-1111-4111-8111-111111111100",
-                "vorname": "Jonas",
+                "vorname": "Max",
                 "nachname": "Beispiel",
                 "istAktiv": True,
                 "email": "max@example.com",

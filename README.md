@@ -273,3 +273,13 @@ Die [`docker-compose.yml`](docker-compose.yml) startet einen Zwei-Container-Stac
 ```bash
 docker compose up -d --build
 ```
+
+---
+
+## 📄 Lizenz & Haftungsausschluss
+
+Dieses Projekt steht unter der [MIT-Lizenz](LICENSE).
+
+* **Inoffizielles Integrationsprojekt**: `fsm_gateway` steht in keiner Verbindung zum Hersteller von *Fahrschulmanager* und wird von diesem weder unterstützt noch zertifiziert. Alle genannten Marken- und Produktnamen gehören den jeweiligen Rechteinhabern.
+* **Eigenverantwortliche Nutzung**: Die Nutzung erfolgt auf eigene Verantwortung mit eigenen gültigen FSM-Zugangsdaten und unter Beachtung der jeweils geltenden Nutzungsbedingungen von Fahrschulmanager. Für Änderungen an der Upstream-API oder daraus resultierende Inkompatibilitäten wird keine Gewähr übernommen.
+

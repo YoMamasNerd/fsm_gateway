@@ -32,7 +32,7 @@ Zentraler **FastAPI-Microservice** (Python ≥ 3.12) zur performanten, typisiert
 6. **Smart-Features & FSM-Routing**:
    * Automatisches Termin-/Blocker-Chunking bei Dauern > 600 Minuten.
    * Parallele Schülersuche mit Mehrwort-Splits und Umlaut-Fallbacks (`ä`/`ae`, `ö`/`oe`, `ü`/`ue`, `ß`/`ss`).
-   * Pydantic-v2-Typisierung (`http://localhost:8090/docs`) und transparentes internes Routing zwischen `api.fahrschulmanager.de`, `mapi.fahrschulmanager.de` und Portal-BFF (`portal.fahrschulmanager.de/bff/api`).
+   * Pydantic-v2-Typisierung (`http://localhost:8090/docs`) und transparentes internes Routing über den Portal-BFF (`portal.fahrschulmanager.de/bff/api`).
 
 ---
 
@@ -215,7 +215,7 @@ FSM prüft bei Buchungen `arbeitszeit.praxis + arbeitszeit.sonstiges + neue Buch
 ### Wichtig für Agenten
 
 - **Cache:** 60 s TTL mit `X-Cache-Hit`-Header (`1` oder `0`). Nach frischen Buchungen ggf. `refresh=1` mitsenden.
-- **FSM-Host:** Die Kontrolle-Routen existieren **nur auf dem Portal-Host** `mapi.fahrschulmanager.de` (`FSM_MAPI_URL`), nicht auf `api.fahrschulmanager.de` — das regelt der Gateway intern.
+- **FSM-Host:** Die Kontrolle-Routen laufen wie alle übrigen Endpunkte über den **Portal-BFF** (`portal.fahrschulmanager.de/bff/api`) über `v2/leistungen/kontrolle/{datum}/{datum}`, `v2/theoriestunden/kontrolle/{datum}/{datum}` und `v1/lehrer/arbeitszeit/{id}` (clientseitig nach `fidFahrlehrer` gefiltert). `mapi.fahrschulmanager.de` (`FSM_MAPI_URL`) wird nicht mehr aufgerufen.
 - **Zeitraum:** Der Endpoint ist tageweise. Für einen Zeitraum den Endpoint pro Tag aufrufen (Cache macht wiederholte Abfragen billig).
 - **Typischer Anwendungsfall:** Tageslimit-Check vor Theorie-Buchung (`minuten_total + neue Theorie-Minuten > 600` ⇒ FSM wird die Buchung ablehnen).
 

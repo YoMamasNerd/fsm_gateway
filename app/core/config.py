@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     )
     FSM_MAPI_URL: str = Field(
         default="https://mapi.fahrschulmanager.de",
-        description="FSM Portal (Web-App) API host - some portal-only routes exist only here",
+        description="Legacy/deprecated FSM Mobile API host (all active routes use the Portal-BFF)",
     )
     FSM_AUTH_URL: str = Field(
         default="https://login.fahren-lernen.de",

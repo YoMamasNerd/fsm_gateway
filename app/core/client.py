@@ -801,6 +801,47 @@ class FSMClient:
         res = await self.request("GET", path, params=params)
         return res if isinstance(res, list) else []
 
+    async def _fetch_kontrolle_table(
+        self,
+        path: str,
+        page_size: int = 500,
+        max_pages: int = 20,
+    ) -> list[dict[str, Any]]:
+        """Fetches all rows from a paginated Portal-BFF kontrolle v2 table endpoint."""
+        items: list[dict[str, Any]] = []
+        for page in range(1, max_pages + 1):
+            res = await self.request(
+                "GET",
+                path,
+                params={
+                    "skipDeleted": "true",
+                    "pagination.page": str(page),
+                    "pagination.pageSize": str(page_size),
+                    "pagination.count": str(page_size),
+                },
+            )
+            if isinstance(res, list):
+                return [r for r in res if isinstance(r, dict)]
+            if not isinstance(res, dict):
+                break
+
+            rows = res.get("rows", [])
+            if not isinstance(rows, list) or not rows:
+                break
+
+            for row in rows:
+                if isinstance(row, dict) and isinstance(row.get("data"), dict):
+                    items.append(row["data"])
+
+            pagination = res.get("pagination") if isinstance(res.get("pagination"), dict) else {}
+            total_count = pagination.get("totalCount")
+            if total_count is not None:
+                if len(items) >= int(total_count):
+                    break
+            elif len(rows) < page_size:
+                break
+        return items
+
     async def get_kontrolle(
         self,
         fahrlehrer_id: str,
@@ -808,15 +849,47 @@ class FSMClient:
     ) -> list[dict[str, Any]]:
         """Retrieves booked services (Leistungen) for an instructor on a given day.
 
-        Mirrors the FSM portal's "Kontrolle" view, i.e. the layer FSM itself uses
-        for its daily workload (Arbeitszeit) validation when booking services.
+        Mirrors the FSM portal's "Kontrolle" view via Portal-BFF, filtering
+        client-side by fidFahrlehrer and enriching TH rows with von/bis times
+        from v2/theoriestunden/kontrolle.
         """
-        d = _normalize_iso_datetime(datum, is_end=False)
-        year, month, day = str(d)[:10].split("-")
-        path = f"v1/leistungen/kontrolle/{int(year)}/{int(month)}/{int(day)}"
-        params = {"skipDeleted": "true", "fidlehrer": str(fahrlehrer_id).strip()}
-        res = await self.request("GET", path, params=params, base_url_override=settings.FSM_MAPI_URL)
-        return res if isinstance(res, list) else []
+        date_str = str(_normalize_iso_datetime(datum, is_end=False))[:10]
+        clean_fl_id = str(fahrlehrer_id).strip().lower()
+
+        all_rows = await self._fetch_kontrolle_table(f"v2/leistungen/kontrolle/{date_str}/{date_str}")
+
+        matched: list[dict[str, Any]] = []
+        needs_th_lookup = False
+        for row in all_rows:
+            if str(row.get("fidFahrlehrer") or "").strip().lower() != clean_fl_id:
+                continue
+            item = dict(row)
+            if not item.get("displayname") and (item.get("nachname") or item.get("vorname")):
+                item["displayname"] = ", ".join(p for p in (item.get("nachname"), item.get("vorname")) if p)
+            if (item.get("leistungsart") or "").upper() == "TH" and not item.get("theoriestunde"):
+                needs_th_lookup = True
+            matched.append(item)
+
+        if needs_th_lookup:
+            try:
+                th_rows = await self._fetch_kontrolle_table(
+                    f"v2/theoriestunden/kontrolle/{date_str}/{date_str}"
+                )
+                th_by_id = {str(th["id"]): th for th in th_rows if th.get("id")}
+                for item in matched:
+                    if (item.get("leistungsart") or "").upper() == "TH" and not item.get("theoriestunde"):
+                        th_info = th_by_id.get(str(item.get("id") or ""))
+                        if th_info:
+                            item["theoriestunde"] = th_info
+            except Exception as exc:
+                logger.warning(
+                    "Kontrolle %s %s: Theoriestunden-Kontrolle-Abruf fehlgeschlagen: %s",
+                    clean_fl_id,
+                    date_str,
+                    exc,
+                )
+
+        return matched
 
     async def get_arbeitszeit(
         self,
@@ -828,7 +901,7 @@ class FSMClient:
         iso_dt = f"{str(d)[:10]}T10:00:00.000Z"
         path = f"v1/lehrer/arbeitszeit/{str(fahrlehrer_id).strip()}"
         params = {"date": iso_dt}
-        res = await self.request("GET", path, params=params, base_url_override=settings.FSM_MAPI_URL)
+        res = await self.request("GET", path, params=params)
         return res if isinstance(res, dict) else {}
 
     async def _invalidate_calendar_cache(self, fahrlehrer_id: str | None = None) -> None:

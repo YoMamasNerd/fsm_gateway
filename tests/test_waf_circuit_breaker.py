@@ -166,7 +166,7 @@ async def test_http_503_and_dashboard_circuit_reset(async_client, monkeypatch):
         # Dashboard reset endpoint clears circuit
         login_resp = await async_client.post("/dashboard/api/login", json={"password": "testpass"})
         assert login_resp.status_code == 200
-        reset_resp = await async_client.post("/dashboard/api/circuit/reset")
+        reset_resp = await async_client.post("/dashboard/api/circuit/reset", headers={"X-Requested-With": "fetch"})
         assert reset_resp.status_code == 200
         assert reset_resp.json()["reset_hosts"] == ["portal.fahrschulmanager.de"]
         assert fsm_client.get_circuit_status()["blocked"] is False

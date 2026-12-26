@@ -448,10 +448,12 @@
         let clearErrorsConfirmPending = false;
         let clearErrorsConfirmTimeout = null;
 
-        function escapeHtml(str) {
-            if (!str) return '';
+        function esc(str) {
+            if (str === null || str === undefined) return '';
             return String(str).replace(/[&<>"']/g, m => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[m]));
         }
+
+        const escapeHtml = esc;
 
         function getMethodBadge(method) {
             const m = (method || '').toUpperCase();
@@ -461,17 +463,18 @@
                 'PUT': 'badge-method-put',
                 'DELETE': 'badge-method-delete'
             }[m] || 'bg-secondary';
-            return `<span class="badge badge-method ${cls} rounded-1 py-1">${m}</span>`;
+            return `<span class="badge badge-method ${cls} rounded-1 py-1">${esc(m)}</span>`;
         }
 
         function getStatusBadge(code) {
             if (!code) return '';
+            const c = parseInt(code, 10);
             let bg = 'bg-secondary';
-            if (code >= 200 && code < 300) bg = 'bg-success bg-opacity-10 text-success border border-success border-opacity-25';
-            else if (code >= 300 && code < 400) bg = 'bg-info bg-opacity-10 text-info border border-info border-opacity-25';
-            else if (code >= 400 && code < 500) bg = 'bg-warning bg-opacity-10 text-warning border border-warning border-opacity-25';
-            else if (code >= 500) bg = 'bg-danger bg-opacity-10 text-danger border border-danger border-opacity-25';
-            return `<span class="badge ${bg} rounded-1 px-2 py-1 tabular-nums">${code}</span>`;
+            if (c >= 200 && c < 300) bg = 'bg-success bg-opacity-10 text-success border border-success border-opacity-25';
+            else if (c >= 300 && c < 400) bg = 'bg-info bg-opacity-10 text-info border border-info border-opacity-25';
+            else if (c >= 400 && c < 500) bg = 'bg-warning bg-opacity-10 text-warning border border-warning border-opacity-25';
+            else if (c >= 500) bg = 'bg-danger bg-opacity-10 text-danger border border-danger border-opacity-25';
+            return `<span class="badge ${bg} rounded-1 px-2 py-1 tabular-nums">${Number.isNaN(c) ? esc(code) : c}</span>`;
         }
 
         async function loadErrors() {
@@ -669,7 +672,7 @@
             clearTimeout(clearErrorsConfirmTimeout);
             clearErrorsConfirmPending = false;
             try {
-                const res = await fetch('/dashboard/api/errors', { method: 'DELETE' });
+                const res = await fetch('/dashboard/api/errors', { method: 'DELETE', headers: { 'X-Requested-With': 'fetch' } });
                 if (res.ok) {
                     btn.innerHTML = '{{icon:circle-check:me-1}} Geleert!';
                     btn.classList.remove('btn-danger', 'btn-outline-danger');
@@ -689,7 +692,7 @@
         }
 
         async function logout() {
-            await fetch('/dashboard/api/logout', { method: 'POST' });
+            await fetch('/dashboard/api/logout', { method: 'POST', headers: { 'X-Requested-With': 'fetch' } });
             window.location.href = '/dashboard';
         }
 
@@ -712,7 +715,7 @@
             clearTimeout(clearCacheConfirmTimeout);
             clearCacheConfirmPending = false;
             try {
-                const resp = await fetch('/dashboard/api/cache/clear', { method: 'POST' });
+                const resp = await fetch('/dashboard/api/cache/clear', { method: 'POST', headers: { 'X-Requested-With': 'fetch' } });
                 if (resp.ok) {
                     btn.innerHTML = '{{icon:circle-check:me-1}} Geleert!';
                     btn.classList.remove('btn-warning', 'text-dark', 'btn-outline-warning');

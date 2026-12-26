@@ -15,7 +15,7 @@ class SchuelerSucheRequest(BaseModel):
     nachname: str | None = Field(default=None, description="Filter specifically by surname / last name")
     karteiNr: str | None = Field(default=None, description="Filter specifically by card number")
     only_active: bool = Field(default=True, description="Filter only active students")
-    count: int = Field(default=5000, description="Max results to fetch")
+    count: int = Field(default=5000, ge=1, le=5000, description="Max results to fetch")
     index: int = Field(default=0, description="Pagination index")
 
 

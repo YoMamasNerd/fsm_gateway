@@ -189,7 +189,7 @@ async def test_dashboard_errors_page_and_auth(async_client, monkeypatch):
     assert api_data["errors"][0]["begruendung"] == "Kurs konnte nicht erstellt werden: Ungültige Filiale"
 
     # 6. Clear errors via /dashboard/api/errors
-    del_res = await async_client.delete("/dashboard/api/errors")
+    del_res = await async_client.delete("/dashboard/api/errors", headers={"X-Requested-With": "fetch"})
     assert del_res.status_code == 200
     assert del_res.json()["success"] is True
 

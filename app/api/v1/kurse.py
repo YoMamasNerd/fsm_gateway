@@ -7,6 +7,7 @@ import logging
 from fastapi import APIRouter, HTTPException, Path, status
 
 from app.core.client import FsmException, fsm_client
+from app.core.validation import validate_safe_id
 from app.schemas.kurse import (
     KursActionResponse,
     KursCreateRequest,
@@ -94,7 +95,7 @@ async def create_kurs(payload: KursCreateRequest) -> KursResponse:
 async def delete_kurs(
     kurs_id: str = Path(..., description="FSM UUID des zu löschenden Kurses"),
 ) -> KursActionResponse:
-    clean_id = kurs_id.strip()
+    clean_id = validate_safe_id(kurs_id, "Kurs-ID")
     try:
         success = await fsm_client.delete_kurs(kurs_id=clean_id)
         return KursActionResponse(success=success, deleted_id=clean_id)
@@ -118,7 +119,7 @@ async def add_kursteilnehmer(
     payload: KursteilnehmerAddRequest,
     kurs_id: str = Path(..., description="FSM UUID des Kurses"),
 ) -> KursteilnehmerAddResponse:
-    clean_kurs_id = kurs_id.strip()
+    clean_kurs_id = validate_safe_id(kurs_id, "Kurs-ID")
     try:
         added = await fsm_client.add_kursteilnehmer(
             kurs_id=clean_kurs_id, schueler_ids=payload.schueler_ids
@@ -169,7 +170,7 @@ async def list_kurse(active: bool = True) -> KursListResponse:
 async def get_kurs(
     kurs_id: str = Path(..., description="FSM UUID des Kurses"),
 ) -> KursResponse:
-    clean_id = kurs_id.strip()
+    clean_id = validate_safe_id(kurs_id, "Kurs-ID")
     try:
         data = await fsm_client.get_kurs(clean_id)
         if not data:
@@ -194,7 +195,7 @@ async def get_kurs(
 async def list_kursteilnehmer(
     kurs_id: str = Path(..., description="FSM UUID des Kurses"),
 ) -> KursteilnehmerListResponse:
-    clean_id = kurs_id.strip()
+    clean_id = validate_safe_id(kurs_id, "Kurs-ID")
     try:
         rows = await fsm_client.get_kurs_teilnehmer(clean_id)
         teilnehmer = [

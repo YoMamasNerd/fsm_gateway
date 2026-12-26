@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Path, Query, Request, Response, st
 from app.core.cache import cache
 from app.core.client import FsmException, fsm_client
 from app.core.config import settings
+from app.core.validation import validate_safe_id
 from app.schemas.preislisten import (
     PreislisteItem,
     PreislistenResponse,
@@ -85,7 +86,7 @@ async def get_preispositionen(
     preisliste_id: str = Path(..., description="UUID der Preisliste"),
     refresh: bool = Query(default=False, description="Cache überspringen"),
 ) -> PreispositionenResponse:
-    clean_id = preisliste_id.strip()
+    clean_id = validate_safe_id(preisliste_id, "Preislisten-ID")
     force_refresh = refresh or request.headers.get("x-refresh-cache") == "1"
     cache_key = f"preislisten:positionen:{clean_id}"
 
@@ -147,7 +148,7 @@ async def get_schueler_preisliste(
     student_uuid: str = Path(..., description="UUID des Schülers"),
     refresh: bool = Query(default=False, description="Cache überspringen"),
 ) -> PreispositionenResponse:
-    clean_uuid = student_uuid.strip()
+    clean_uuid = validate_safe_id(student_uuid, "Schüler-ID")
     force_refresh = refresh or request.headers.get("x-refresh-cache") == "1"
     cache_key = f"preislisten:schueler:{clean_uuid}"
 

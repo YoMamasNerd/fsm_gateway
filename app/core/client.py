@@ -454,7 +454,8 @@ class FSMClient:
                     raise FsmAuthError(f"FSM Login-POST fehlgeschlagen: {exc}") from exc
 
                 if post_resp.status_code >= 400:
-                    raise FsmAuthError(f"FSM Login zurückgewiesen ({post_resp.status_code}): {post_resp.text}")
+                    logger.warning("FSM Login zurückgewiesen (HTTP %s).", post_resp.status_code)
+                    raise FsmAuthError(f"FSM Login zurückgewiesen (HTTP {post_resp.status_code}).")
 
                 callback_path = None
                 try:
@@ -463,7 +464,8 @@ class FSMClient:
                     callback_path = post_resp.headers.get("Location")
 
                 if not callback_path:
-                    raise FsmAuthError(f"FSM Login lieferte keinen Callback-Pfad: {post_resp.text[:200]}")
+                    logger.warning("FSM Login lieferte keinen Callback-Pfad (HTTP %s).", post_resp.status_code)
+                    raise FsmAuthError("FSM Login lieferte keinen Callback-Pfad.")
 
                 callback_url = urllib.parse.urljoin(self.auth_url, callback_path)
 
@@ -490,7 +492,8 @@ class FSMClient:
                     headers={"Content-Type": "application/x-www-form-urlencoded"},
                 )
                 if token_resp.status_code != 200:
-                    raise FsmAuthError(f"Token-Austausch fehlgeschlagen ({token_resp.status_code}): {token_resp.text}")
+                    logger.warning("FSM Token-Austausch fehlgeschlagen (HTTP %s).", token_resp.status_code)
+                    raise FsmAuthError(f"Token-Austausch fehlgeschlagen (HTTP {token_resp.status_code}).")
 
                 oidc_res = token_resp.json()
                 oauth_access_token = oidc_res.get("access_token")
@@ -524,12 +527,13 @@ class FSMClient:
                 )
 
                 if sso_resp.status_code != 200:
-                    raise FsmAuthError(f"SSO-Austausch fehlgeschlagen ({sso_resp.status_code}): {sso_resp.text}")
+                    logger.warning("FSM SSO-Austausch fehlgeschlagen (HTTP %s).", sso_resp.status_code)
+                    raise FsmAuthError(f"SSO-Austausch fehlgeschlagen (HTTP {sso_resp.status_code}).")
 
                 sso_data = sso_resp.json()
                 final_auth_token = sso_data.get("viewModel", {}).get("authToken")
                 if not final_auth_token:
-                    raise FsmAuthError(f"Kein authToken im SSO viewModel: {sso_data}")
+                    raise FsmAuthError("Kein authToken im SSO viewModel enthalten.")
 
                 # Der Portal-BFF authentifiziert API-Aufrufe per Session-Cookie,
                 # nicht per Bearer - Cookies aus dem Login-Handshake uebernehmen.
@@ -731,7 +735,7 @@ class FSMClient:
             "fsm_base_url": self.base_url,
             "email": settings.FSM_EMAIL if settings.FSM_EMAIL else None,
             "has_api_key": bool(await self.get_api_key()),
-            "token_preview": f"{token[:10]}...{token[-5:]}" if token else None,
+            "has_token": bool(token),
         }
 
         if token:
@@ -934,9 +938,14 @@ class FSMClient:
         created_ids: list[str] = []
 
         if duration_minutes > 600:
+            if duration_minutes > 14 * 24 * 60:
+                raise ValueError("Terminzeitraum überschreitet das Maximum von 14 Tagen.")
+            total_blocks = int(duration_minutes // 600) + (1 if duration_minutes % 600 != 0 else 0)
+            if total_blocks > 20:
+                raise ValueError(f"Terminzeitraum würde {total_blocks} Teilblöcke erzeugen (Maximum: 20).")
+
             current_start = von
             block_idx = 1
-            total_blocks = int(duration_minutes // 600) + (1 if duration_minutes % 600 != 0 else 0)
 
             while current_start < bis:
                 current_end = min(current_start + dt.timedelta(minutes=600), bis)
@@ -1409,7 +1418,7 @@ class FSMClient:
         steuersatz = 0.19
 
         try:
-            vorlage = await self.request("GET", f"v1/zahlungen/vorlage?fidkunde={student_uuid}")
+            vorlage = await self.request("GET", "v1/zahlungen/vorlage", params={"fidkunde": str(student_uuid)})
             if isinstance(vorlage, dict):
                 kunde_name = vorlage.get("kunde") or kunde_name
                 fid_steuer = vorlage.get("fidsteuer", fid_steuer)

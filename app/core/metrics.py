@@ -24,7 +24,7 @@ class MetricsCollector:
     def __init__(self, db_path: str | None = None) -> None:
         self.db_path = Path(db_path or settings.METRICS_DB_PATH)
         self.start_time = time.time()
-        self._queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self._queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=10000)
         self._worker_task: asyncio.Task[None] | None = None
         self._is_running = False
         self.cache_hits_total = 0
@@ -137,6 +137,8 @@ class MetricsCollector:
         }
         try:
             self._queue.put_nowait(event)
+        except asyncio.QueueFull:
+            logger.debug("Metrics queue full; dropping event for %s %s", method, path)
         except Exception as e:
             logger.debug("Failed to queue metric event: %s", e)
 

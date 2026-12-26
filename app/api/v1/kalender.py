@@ -14,6 +14,7 @@ from app.core.cache import cache
 from app.core.client import FsmException, fsm_client
 from app.core.config import settings
 from app.core.outbox import is_transient_fsm_error, outbox_queue, resolve_outbox_mode
+from app.core.validation import validate_iso_date, validate_safe_id
 from app.schemas.kalender import (
     KalenderEvent,
     KalenderResponse,
@@ -364,7 +365,7 @@ async def update_termin(
     termin_id: str = Path(..., description="FSM Termin UUID"),
     payload: TerminUpdateRequest = ...,
 ) -> TerminActionResponse:
-    clean_tid = termin_id.strip()
+    clean_tid = validate_safe_id(termin_id, "Termin-ID")
     clean_fl_id = payload.fahrlehrer_id.strip() if payload.fahrlehrer_id else None
     outbox_mode = resolve_outbox_mode(request.headers.get("x-outbox-mode"))
     idempotency_key = request.headers.get("idempotency-key")
@@ -462,7 +463,7 @@ async def delete_termin(
     response: Response,
     termin_id: str = Path(..., description="FSM UUID des zu löschenden Termins"),
 ) -> TerminActionResponse:
-    clean_tid = termin_id.strip()
+    clean_tid = validate_safe_id(termin_id, "Termin-ID")
     outbox_mode = resolve_outbox_mode(request.headers.get("x-outbox-mode"))
     idempotency_key = request.headers.get("idempotency-key") or f"delete_termin:{clean_tid}"
     job_payload = {"termin_id": clean_tid}
@@ -535,7 +536,9 @@ async def get_tagesbelegung(
     filiale_id: str | None = Query(default=None, description="Filialen-UUID (optional, Standard: Hauptfiliale)"),
     refresh: bool = Query(default=False, description="Cache überspringen"),
 ) -> TagesbelegungResponse:
-    target_date = _normalize_date_str(datum, dt.date.today())
+    if filiale_id is not None:
+        filiale_id = validate_safe_id(filiale_id, "Filialen-ID")
+    target_date = validate_iso_date(_normalize_date_str(datum, dt.date.today()), "Datum")
     force_refresh = refresh or request.headers.get("x-refresh-cache") == "1"
     cache_key = f"kalender:tagesbelegung:{filiale_id}:{target_date}"
 

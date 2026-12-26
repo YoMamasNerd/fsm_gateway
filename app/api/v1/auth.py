@@ -39,11 +39,10 @@ async def get_auth_status(response: Response) -> AuthStatusResponse:
 async def refresh_token() -> LoginResponse:
     try:
         token = await fsm_client.auto_login()
-        preview = f"{token[:10]}...{token[-5:]}" if token else None
         return LoginResponse(
             success=True,
             message="Token erfolgreich erneuert.",
-            token_preview=preview,
+            has_token=bool(token),
         )
     except FsmConfigError as exc:
         raise HTTPException(
@@ -72,11 +71,10 @@ async def refresh_token() -> LoginResponse:
 async def login(payload: LoginRequest) -> LoginResponse:
     try:
         token = await fsm_client.auto_login(email=payload.email, password=payload.password)
-        preview = f"{token[:10]}...{token[-5:]}" if token else None
         return LoginResponse(
             success=True,
             message="Erfolgreich angemeldet.",
-            token_preview=preview,
+            has_token=bool(token),
         )
     except FsmConfigError as exc:
         raise HTTPException(

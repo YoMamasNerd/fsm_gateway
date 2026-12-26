@@ -13,6 +13,7 @@ from app.core.cache import cache
 from app.core.client import FsmException, fsm_client
 from app.core.config import settings
 from app.core.outbox import is_transient_fsm_error, outbox_queue, resolve_outbox_mode
+from app.core.validation import validate_safe_id
 from app.schemas.finanzen import (
     FahrstundeItem,
     FahrstundenResponse,
@@ -52,7 +53,7 @@ async def get_fahrstunden(
     page_size: int = Query(default=100, ge=1, le=500, description="Einträge pro Seite"),
     refresh: bool = Query(default=False, description="Erzwingt Live-Abruf"),
 ) -> FahrstundenResponse:
-    clean_uuid = student_uuid.strip()
+    clean_uuid = validate_safe_id(student_uuid, "Schüler-ID")
     cache_key = f"schueler:fahrstunden:{clean_uuid}:{skip_deleted}:{page}:{page_size}"
     force_refresh = refresh or request.headers.get("x-refresh-cache") == "1"
 
@@ -146,7 +147,7 @@ async def get_leistungen(
     page_size: int = Query(default=500, ge=1, le=1000, description="Einträge pro Seite"),
     refresh: bool = Query(default=False, description="Erzwingt Live-Abruf"),
 ) -> LeistungenResponse:
-    clean_uuid = student_uuid.strip()
+    clean_uuid = validate_safe_id(student_uuid, "Schüler-ID")
     cache_key = f"schueler:leistungen:{clean_uuid}:{skip_deleted}:{page}:{page_size}"
     force_refresh = refresh or request.headers.get("x-refresh-cache") == "1"
 
@@ -236,7 +237,7 @@ async def create_zahlung(
     student_uuid: str = Path(..., description="FSM Schüler-UUID"),
     payload: ZahlungCreateRequest = ...,
 ) -> ZahlungResponse:
-    clean_uuid = student_uuid.strip()
+    clean_uuid = validate_safe_id(student_uuid, "Schüler-ID")
     booking_date = payload.datum or dt.date.today().isoformat()
     outbox_mode = resolve_outbox_mode(request.headers.get("x-outbox-mode"))
     idempotency_key = request.headers.get("idempotency-key") or (

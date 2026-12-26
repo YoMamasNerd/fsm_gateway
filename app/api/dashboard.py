@@ -6,14 +6,16 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import secrets
 import time
 import urllib.parse
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, Cookie, Header, HTTPException, Request, Response, status
+from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Query, Request, Response, status
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel
 
@@ -23,20 +25,82 @@ from app.core.config import settings
 from app.core.icons import icon, substitute
 from app.core.metrics import metrics_collector
 from app.core.outbox import outbox_queue
+from app.core.security import _is_private_ip
 
+logger = logging.getLogger("fsm_gateway.dashboard")
 router = APIRouter(tags=["Monitoring & Dashboard"])
 
 # Cookie name for dashboard authentication session
 SESSION_COOKIE_NAME = "fsm_dash_auth"
-_EPHEMERAL_FALLBACK_SECRET = secrets.token_hex(32)
-SESSION_SECRET = settings.VOIDAUTH_CLIENT_SECRET or settings.DASHBOARD_PASSWORD or _EPHEMERAL_FALLBACK_SECRET
+_EPHEMERAL_FALLBACK_SECRET = secrets.token_urlsafe(32)
+SESSION_SECRET = settings.DASHBOARD_SESSION_SECRET.strip() or _EPHEMERAL_FALLBACK_SECRET
+
+# IP-based login rate limiting: max 5 failed attempts per 15 minutes
+_LOGIN_MAX_ATTEMPTS = 5
+_LOGIN_WINDOW_SECONDS = 900
+_failed_logins: dict[str, list[float]] = defaultdict(list)
+
+
+def _is_secure_request(request: Request) -> bool:
+    return request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+
+
+def _get_client_ip(request: Request) -> str:
+    client = request.client.host if request.client else ""
+    forwarded_for = request.headers.get("X-Forwarded-For")
+    if forwarded_for and _is_private_ip(client):
+        return forwarded_for.split(",")[-1].strip()
+    return client
+
+
+def _check_login_rate_limit(client_ip: str) -> None:
+    now = time.time()
+    cutoff = now - _LOGIN_WINDOW_SECONDS
+    recent = [ts for ts in _failed_logins.get(client_ip, []) if ts > cutoff]
+    if recent:
+        _failed_logins[client_ip] = recent
+    else:
+        _failed_logins.pop(client_ip, None)
+    if len(recent) >= _LOGIN_MAX_ATTEMPTS:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Zu viele fehlgeschlagene Anmeldeversuche. Bitte später erneut versuchen.",
+        )
+
+
+def _record_failed_login(client_ip: str) -> None:
+    now = time.time()
+    cutoff = now - _LOGIN_WINDOW_SECONDS
+    recent = [ts for ts in _failed_logins.get(client_ip, []) if ts > cutoff]
+    recent.append(now)
+    _failed_logins[client_ip] = recent
+
+
+def _clear_failed_logins(client_ip: str) -> None:
+    _failed_logins.pop(client_ip, None)
+
+
+def _verify_csrf(request: Request) -> None:
+    """Enforce CSRF protection on mutating dashboard API requests."""
+    if request.headers.get("x-requested-with"):
+        return
+    origin = request.headers.get("origin")
+    if origin:
+        origin_host = urllib.parse.urlparse(origin).netloc.lower()
+        req_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").lower()
+        if origin_host and req_host and origin_host == req_host:
+            return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="CSRF-Prüfung fehlgeschlagen (Origin oder X-Requested-With erforderlich).",
+    )
 
 
 def _generate_session_token(password: str) -> str:
-    """Generates an HMAC session token derived from the dashboard password."""
-    secret = settings.DASHBOARD_PASSWORD or _EPHEMERAL_FALLBACK_SECRET
+    """Generates an HMAC session token signed with the process/configured SESSION_SECRET."""
     ts = str(int(time.time() // 86400))  # Valid for the day
-    return hmac.new(secret.encode(), ts.encode(), hashlib.sha256).hexdigest()
+    payload = f"pwd:{ts}:{password}"
+    return hmac.new(SESSION_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
 
 
 def _generate_sso_session_token(sub: str, username: str) -> str:
@@ -110,6 +174,7 @@ async def dashboard_sso_login(request: Request, next: str | None = None) -> Redi
         raise HTTPException(status_code=400, detail="VoidAuth SSO ist nicht konfiguriert.")
 
     state = secrets.token_urlsafe(24)
+    nonce = secrets.token_urlsafe(24)
     redirect_uri = settings.VOIDAUTH_REDIRECT_URI.strip()
     if not redirect_uri:
         proto = request.headers.get("x-forwarded-proto", request.url.scheme)
@@ -117,18 +182,24 @@ async def dashboard_sso_login(request: Request, next: str | None = None) -> Redi
         redirect_uri = f"{proto}://{host}/dashboard/auth/sso/callback"
 
     issuer = settings.VOIDAUTH_ISSUER_URL.rstrip("/")
-    auth_url = (
-        f"{issuer}/auth?client_id={settings.VOIDAUTH_CLIENT_ID}"
-        f"&redirect_uri={redirect_uri}"
-        f"&response_type=code"
-        f"&scope=openid+profile+email+groups"
-        f"&state={state}"
+    query_params = urllib.parse.urlencode(
+        {
+            "client_id": settings.VOIDAUTH_CLIENT_ID,
+            "redirect_uri": redirect_uri,
+            "response_type": "code",
+            "scope": "openid profile email groups",
+            "state": state,
+            "nonce": nonce,
+        }
     )
+    auth_url = f"{issuer}/auth?{query_params}"
+    is_secure = _is_secure_request(request)
     response = RedirectResponse(url=auth_url, status_code=status.HTTP_302_FOUND)
     response.set_cookie(
         key="fsm_dash_sso_state",
-        value=state,
+        value=f"{state}.{nonce}",
         httponly=True,
+        secure=is_secure,
         samesite="lax",
         max_age=600,  # 10 minutes
     )
@@ -137,6 +208,7 @@ async def dashboard_sso_login(request: Request, next: str | None = None) -> Redi
             key="fsm_dash_sso_next",
             value=next,
             httponly=True,
+            secure=is_secure,
             samesite="lax",
             max_age=600,
         )
@@ -158,9 +230,18 @@ async def dashboard_sso_callback(
         raise HTTPException(status_code=400, detail="VoidAuth SSO ist nicht konfiguriert.")
 
     if error:
-        raise HTTPException(status_code=400, detail=f"SSO Fehler: {error} - {error_description}")
+        logger.warning("VoidAuth SSO Fehler: %s - %s", error, error_description)
+        raise HTTPException(status_code=400, detail="SSO Anmeldung fehlgeschlagen.")
 
-    if not code or not state or not fsm_dash_sso_state or not secrets.compare_digest(state, fsm_dash_sso_state):
+    if not code or not state or not fsm_dash_sso_state:
+        raise HTTPException(status_code=400, detail="Ungültiger SSO-Status oder abgelaufene Sitzung.")
+
+    if "." in fsm_dash_sso_state:
+        expected_state, expected_nonce = fsm_dash_sso_state.split(".", 1)
+    else:
+        expected_state, expected_nonce = fsm_dash_sso_state, None
+
+    if not secrets.compare_digest(state, expected_state):
         raise HTTPException(status_code=400, detail="Ungültiger SSO-Status oder abgelaufene Sitzung.")
 
     redirect_uri = settings.VOIDAUTH_REDIRECT_URI.strip()
@@ -171,9 +252,6 @@ async def dashboard_sso_callback(
 
     issuer = settings.VOIDAUTH_ISSUER_URL.rstrip("/")
     token_url = f"{issuer}/token"
-
-    user_sub = "sso-user"
-    username = "admin"
 
     try:
         async with httpx.AsyncClient(timeout=15.0) as http_client:
@@ -189,26 +267,110 @@ async def dashboard_sso_callback(
                 headers={"Accept": "application/json"},
             )
             if token_resp.status_code != 200:
+                logger.warning("VoidAuth Token-Abruf fehlgeschlagen (HTTP %s).", token_resp.status_code)
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail=f"Fehler beim Token-Abruf von VoidAuth: {token_resp.text}",
+                    detail="Token-Abruf von VoidAuth fehlgeschlagen.",
                 )
             token_data = token_resp.json()
 
             id_token = token_data.get("id_token")
-            if id_token:
+            if not id_token or not isinstance(id_token, str):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Fehlendes id_token in VoidAuth-Antwort.",
+                )
+
+            try:
+                parts = id_token.split(".")
+                if len(parts) != 3:
+                    raise ValueError("Invalid JWT structure")
+                payload_part = parts[1] + ("=" * (-len(parts[1]) % 4))
+                claims = json.loads(base64.urlsafe_b64decode(payload_part.encode()).decode())
+                if not isinstance(claims, dict):
+                    raise ValueError("JWT payload is not an object")
+            except Exception:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Ungültiges id_token in VoidAuth-Antwort.",
+                )
+
+            # Validate aud
+            aud = claims.get("aud")
+            valid_aud = (
+                (isinstance(aud, str) and aud == settings.VOIDAUTH_CLIENT_ID)
+                or (isinstance(aud, list) and settings.VOIDAUTH_CLIENT_ID in aud)
+            )
+            if not valid_aud:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Ungültige Audience im id_token.",
+                )
+
+            # Validate exp
+            exp = claims.get("exp")
+            try:
+                if exp is None or float(exp) <= time.time():
+                    raise ValueError("Token expired")
+            except (TypeError, ValueError):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="id_token ist abgelaufen oder enthält kein gültiges exp.",
+                )
+
+            # Validate nonce if present in claims
+            if "nonce" in claims and expected_nonce:
+                if not secrets.compare_digest(str(claims["nonce"]), expected_nonce):
+                    raise HTTPException(
+                        status_code=status.HTTP_401_UNAUTHORIZED,
+                        detail="Ungültige Nonce im id_token.",
+                    )
+
+            user_sub = str(claims.get("sub") or "").strip()
+            if not user_sub:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Fehlendes Subject (sub) im id_token.",
+                )
+            username = str(
+                claims.get("preferred_username") or claims.get("name") or claims.get("email") or user_sub
+            )
+
+            # Extract groups from id_token; fall back to /userinfo if missing/empty
+            raw_groups = claims.get("groups")
+            groups: list[str] = (
+                [str(g).strip().lower() for g in raw_groups if str(g).strip()]
+                if isinstance(raw_groups, list)
+                else []
+            )
+            access_token = token_data.get("access_token")
+            if not groups and access_token:
                 try:
-                    payload_part = id_token.split(".")[1]
-                    payload_part += "=" * (-len(payload_part) % 4)
-                    claims = json.loads(base64.urlsafe_b64decode(payload_part.encode()).decode())
-                    user_sub = claims.get("sub", user_sub)
-                    username = claims.get("preferred_username") or claims.get("name") or claims.get("email") or username
-                except Exception:
-                    pass
+                    userinfo_resp = await http_client.get(
+                        f"{issuer}/userinfo",
+                        headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"},
+                        timeout=15.0,
+                    )
+                    if userinfo_resp.status_code == 200:
+                        userinfo_data = userinfo_resp.json()
+                        ui_groups = userinfo_data.get("groups") if isinstance(userinfo_data, dict) else None
+                        if isinstance(ui_groups, list):
+                            groups = [str(g).strip().lower() for g in ui_groups if str(g).strip()]
+                except Exception as exc:
+                    logger.warning("VoidAuth /userinfo Abruf fehlgeschlagen: %s", exc)
+
+            allowed_groups = settings.allowed_admin_groups
+            if allowed_groups and not (set(groups) & allowed_groups):
+                logger.warning("VoidAuth SSO Zugriff verweigert für sub=%s (groups=%s)", user_sub, groups)
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Keine Berechtigung für das Dashboard (fehlende Gruppe).",
+                )
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"SSO Kommunikationsfehler: {exc}")
+        logger.warning("SSO Kommunikationsfehler: %s", exc)
+        raise HTTPException(status_code=400, detail="SSO Kommunikationsfehler.")
 
     target_url = "/dashboard"
     if fsm_dash_sso_next and fsm_dash_sso_next.startswith("/dashboard"):
@@ -220,7 +382,8 @@ async def dashboard_sso_callback(
         key=SESSION_COOKIE_NAME,
         value=session_token,
         httponly=True,
-        samesite="lax",
+        secure=_is_secure_request(request),
+        samesite="strict",
         max_age=86400 * 7,  # 7 days
     )
     redirect_response.delete_cookie(key="fsm_dash_sso_state")
@@ -229,23 +392,33 @@ async def dashboard_sso_callback(
 
 
 @router.post("/dashboard/api/login", summary="Login to Gateway Dashboard")
-async def dashboard_login(payload: LoginRequest, response: Response) -> dict[str, Any]:
+async def dashboard_login(request: Request, payload: LoginRequest, response: Response) -> dict[str, Any]:
     """Validates dashboard password and sets auth cookie."""
+    client_ip = _get_client_ip(request)
+    _check_login_rate_limit(client_ip)
+
     if settings.DASHBOARD_PASSWORD and hmac.compare_digest(payload.password, settings.DASHBOARD_PASSWORD):
+        _clear_failed_logins(client_ip)
         token = _generate_session_token(settings.DASHBOARD_PASSWORD)
         response.set_cookie(
             key=SESSION_COOKIE_NAME,
             value=token,
             httponly=True,
-            samesite="lax",
+            secure=_is_secure_request(request),
+            samesite="strict",
             max_age=86400 * 7,  # 7 days
         )
         return {"success": True, "message": "Login erfolgreich"}
 
+    _record_failed_login(client_ip)
     raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Ungültiges Passwort")
 
 
-@router.post("/dashboard/api/logout", summary="Logout from Gateway Dashboard")
+@router.post(
+    "/dashboard/api/logout",
+    summary="Logout from Gateway Dashboard",
+    dependencies=[Depends(_verify_csrf)],
+)
 async def dashboard_logout(response: Response) -> dict[str, Any]:
     """Clears dashboard session cookie."""
     response.delete_cookie(key=SESSION_COOKIE_NAME)
@@ -333,7 +506,11 @@ async def dashboard_cache_status(
     }
 
 
-@router.post("/dashboard/api/cache/clear", summary="Clear All Gateway Cache Entries")
+@router.post(
+    "/dashboard/api/cache/clear",
+    summary="Clear All Gateway Cache Entries",
+    dependencies=[Depends(_verify_csrf)],
+)
 async def dashboard_clear_cache(
     fsm_dash_auth: str | None = Cookie(None),
     authorization: str | None = Header(None),
@@ -351,7 +528,11 @@ async def dashboard_clear_cache(
     }
 
 
-@router.post("/dashboard/api/circuit/reset", summary="Reset Upstream Circuit Breaker")
+@router.post(
+    "/dashboard/api/circuit/reset",
+    summary="Reset Upstream Circuit Breaker",
+    dependencies=[Depends(_verify_csrf)],
+)
 async def dashboard_reset_circuit(
     fsm_dash_auth: str | None = Cookie(None),
     authorization: str | None = Header(None),
@@ -387,7 +568,11 @@ async def dashboard_get_outbox(
     }
 
 
-@router.post("/dashboard/api/outbox/process", summary="Process Due Outbox Jobs Now")
+@router.post(
+    "/dashboard/api/outbox/process",
+    summary="Process Due Outbox Jobs Now",
+    dependencies=[Depends(_verify_csrf)],
+)
 async def dashboard_process_outbox(
     fsm_dash_auth: str | None = Cookie(None),
     authorization: str | None = Header(None),
@@ -398,7 +583,11 @@ async def dashboard_process_outbox(
     return {"success": True, **counts, "stats": await outbox_queue.get_stats()}
 
 
-@router.post("/dashboard/api/outbox/retry-dead-letter", summary="Retry All Dead-Letter Outbox Jobs")
+@router.post(
+    "/dashboard/api/outbox/retry-dead-letter",
+    summary="Retry All Dead-Letter Outbox Jobs",
+    dependencies=[Depends(_verify_csrf)],
+)
 async def dashboard_retry_dead_letter(
     fsm_dash_auth: str | None = Cookie(None),
     authorization: str | None = Header(None),
@@ -409,7 +598,11 @@ async def dashboard_retry_dead_letter(
     return {"success": True, "retried_count": count}
 
 
-@router.post("/dashboard/api/outbox/{job_id}/retry", summary="Retry Single Outbox Job")
+@router.post(
+    "/dashboard/api/outbox/{job_id}/retry",
+    summary="Retry Single Outbox Job",
+    dependencies=[Depends(_verify_csrf)],
+)
 async def dashboard_retry_outbox_job(
     job_id: str,
     fsm_dash_auth: str | None = Cookie(None),
@@ -423,7 +616,11 @@ async def dashboard_retry_outbox_job(
     return {"success": True, "job": job}
 
 
-@router.delete("/dashboard/api/outbox/{job_id}", summary="Delete Outbox Job")
+@router.delete(
+    "/dashboard/api/outbox/{job_id}",
+    summary="Delete Outbox Job",
+    dependencies=[Depends(_verify_csrf)],
+)
 async def dashboard_delete_outbox_job(
     job_id: str,
     fsm_dash_auth: str | None = Cookie(None),
@@ -452,7 +649,7 @@ async def dashboard_view(
 
 @router.get("/dashboard/api/errors", summary="Get Dashboard Error Logs")
 async def dashboard_get_errors(
-    limit: int = 100,
+    limit: int = Query(default=100, ge=1, le=500),
     status_code: int | None = None,
     since_minutes: int | None = None,
     path: str | None = None,
@@ -477,8 +674,16 @@ async def dashboard_get_errors(
     }
 
 
-@router.delete("/dashboard/api/errors", summary="Clear Dashboard Errors")
-@router.post("/dashboard/api/errors/clear", summary="Clear Dashboard Errors (POST)")
+@router.delete(
+    "/dashboard/api/errors",
+    summary="Clear Dashboard Errors",
+    dependencies=[Depends(_verify_csrf)],
+)
+@router.post(
+    "/dashboard/api/errors/clear",
+    summary="Clear Dashboard Errors (POST)",
+    dependencies=[Depends(_verify_csrf)],
+)
 async def dashboard_clear_errors(
     fsm_dash_auth: str | None = Cookie(None),
     authorization: str | None = Header(None),
@@ -665,8 +870,8 @@ def _render_login_html(redirect_to: str = "/dashboard") -> str:
 
 
 def _load_template(name: str) -> str:
-    """Load a dashboard HTML template from static/templates/ (icons substituted at call time)."""
-    template_path = Path(__file__).resolve().parent.parent.parent / "static" / "templates" / name
+    """Load a dashboard HTML template from app/templates/ (icons substituted at call time)."""
+    template_path = Path(__file__).resolve().parent.parent / "templates" / name
     return substitute(template_path.read_text(encoding="utf-8"))
 
 

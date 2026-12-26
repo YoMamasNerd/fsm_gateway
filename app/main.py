@@ -43,6 +43,10 @@ logger = logging.getLogger("fsm_gateway")
 async def lifespan(app: FastAPI):
     """Application lifespan: Startup & Shutdown events."""
     logger.info("🚀 FSM-Gateway gestartet auf Port %s (Target: %s)", settings.GATEWAY_PORT, settings.FSM_BASE_URL)
+    if not settings.GATEWAY_API_KEY.strip():
+        logger.warning(
+            "⚠️ GATEWAY_API_KEY ist nicht gesetzt – interne Netzwerk-Clients werden ohne API-Key akzeptiert."
+        )
 
     # Initialize cache backend (Valkey if configured, or memory fallback)
     await cache.init()
@@ -124,7 +128,16 @@ static_path = Path(__file__).resolve().parent.parent / "static"
 if static_path.is_dir():
     app.mount("/static", StaticFiles(directory=str(static_path)), name="static")
 
-# Metrics Middleware (records timing, status code, cache-hit for every request)
+# Security Headers & Metrics Middleware
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    return response
+
+
 @app.middleware("http")
 async def metrics_middleware(request: Request, call_next):
     start_time = time.time()
@@ -132,9 +145,15 @@ async def metrics_middleware(request: Request, call_next):
     duration_ms = (time.time() - start_time) * 1000.0
     cached = response.headers.get("X-Cache-Hit") == "1"
     client_ip = request.client.host if request.client else ""
+    route = request.scope.get("route")
+    route_path = getattr(route, "path", None)
+    if not route_path or response.status_code in (403, 404):
+        recorded_path = "<unmatched>"
+    else:
+        recorded_path = route_path
     metrics_collector.record_request(
         method=request.method,
-        path=request.url.path,
+        path=recorded_path,
         status_code=response.status_code,
         duration_ms=duration_ms,
         cached=cached,
@@ -143,14 +162,15 @@ async def metrics_middleware(request: Request, call_next):
     return response
 
 
-# CORS Configuration
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# CORS Configuration (explicit allowlist only; disabled when empty)
+if settings.cors_allowed_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_allowed_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Requested-With", "Idempotency-Key", "X-Outbox-Mode", "X-Refresh-Cache"],
+    )
 
 
 # Exception Handlers
@@ -282,9 +302,12 @@ async def http_exception_handler(request: Request, exc: HTTPException):
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
     client_ip = request.client.host if request.client else ""
-    errors = exc.errors()
+    sanitized_errors = [
+        {k: v for k, v in err.items() if k != "input"}
+        for err in exc.errors()
+    ]
     err_msgs = []
-    for err in errors:
+    for err in sanitized_errors:
         loc = " -> ".join(str(part) for part in err.get("loc", []))
         msg = err.get("msg", "Ungültige Eingabe")
         err_msgs.append(f"{loc}: {msg}" if loc else msg)
@@ -296,12 +319,12 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         error_type="RequestValidationError",
         message=summary_msg,
-        details=errors,
+        details=sanitized_errors,
         client_ip=client_ip,
     )
     return JSONResponse(
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-        content={"detail": errors, "error_type": "RequestValidationError", "message": summary_msg},
+        content={"detail": sanitized_errors, "error_type": "RequestValidationError", "message": summary_msg},
     )
 
 

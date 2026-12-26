@@ -8,7 +8,9 @@ import decimal
 import enum
 import json
 import logging
+import re
 import time
+import urllib.parse
 import uuid
 from collections import OrderedDict
 from typing import Any, Generic, TypeVar
@@ -25,6 +27,30 @@ from app.core.config import settings
 logger = logging.getLogger("fsm_gateway.cache")
 
 T = TypeVar("T")
+
+
+def _redact_url_password(url: str | None) -> str | None:
+    """Mask password component in Redis/Valkey connection URLs."""
+    if not url:
+        return url
+    try:
+        parsed = urllib.parse.urlparse(url)
+        if parsed.password:
+            host = parsed.hostname or ""
+            if ":" in host and not host.startswith("["):
+                host = f"[{host}]"
+            port = f":{parsed.port}" if parsed.port is not None else ""
+            userinfo = f"{parsed.username}:***" if parsed.username else ":***"
+            netloc = f"{userinfo}@{host}{port}"
+            return urllib.parse.urlunparse(parsed._replace(netloc=netloc))
+    except Exception:
+        return "<redacted>"
+    return url
+
+
+def _escape_redis_glob(prefix: str) -> str:
+    """Escape Redis SCAN MATCH glob metacharacters in a literal prefix."""
+    return re.sub(r"([*?\[\]\\])", r"\\\1", prefix)
 
 
 def _json_default(obj: Any) -> Any:
@@ -188,6 +214,20 @@ class AsyncTTLCache:
             while len(self._storage) > self.max_size:
                 self._storage.popitem(last=False)
 
+    async def set_nx(self, key: str, value: Any, ttl_seconds: int | None = None) -> bool:
+        """Atomically store value only if key does not exist or has expired."""
+        duration = ttl_seconds if ttl_seconds is not None else self.default_ttl
+        now = time.time()
+        async with self._lock:
+            existing = self._storage.get(key)
+            if existing is not None and now <= existing.expires_at:
+                return False
+            self._storage[key] = CacheItem(value=value, expires_at=now + duration)
+            self._storage.move_to_end(key)
+            while len(self._storage) > self.max_size:
+                self._storage.popitem(last=False)
+            return True
+
     async def delete(self, key: str) -> bool:
         """Delete a key from cache."""
         async with self._lock:
@@ -266,10 +306,14 @@ class ValkeyCache:
             self._redis = aioredis.Redis(connection_pool=self._pool)
             await self._redis.ping()
             self.is_connected = True
-            logger.info("⚡ Erfolgreich mit persistentem Valkey-Cache verbunden (%s).", self.url)
+            logger.info("⚡ Erfolgreich mit persistentem Valkey-Cache verbunden (%s).", _redact_url_password(self.url))
             return True
         except Exception as exc:
-            logger.warning("Konnte nicht mit Valkey verbinden (%s): %s. Verwende Memory-Fallback.", self.url, exc)
+            logger.warning(
+                "Konnte nicht mit Valkey verbinden (%s): %s. Verwende Memory-Fallback.",
+                _redact_url_password(self.url),
+                exc,
+            )
             self.is_connected = False
             return False
 
@@ -340,6 +384,22 @@ class ValkeyCache:
         except Exception as exc:
             logger.exception("Valkey set Fehler für %s", key, exc_info=exc)
 
+    async def set_nx(self, key: str, value: Any, ttl_seconds: int | None = None) -> bool:
+        """Atomically set key only if it does not already exist in Valkey."""
+        if not self.is_connected or not self._redis:
+            return False
+        try:
+            duration = max(1, int(ttl_seconds if ttl_seconds is not None else self.default_ttl))
+            expires_at = time.time() + duration
+            payload = json.dumps(
+                {"v": value, "exp": expires_at}, ensure_ascii=False, default=_json_default
+            )
+            res = await self._redis.set(key, payload, nx=True, ex=duration)
+            return bool(res)
+        except Exception as exc:
+            logger.warning("Valkey set_nx Fehler für %s: %s", key, exc)
+            return False
+
     async def delete(self, key: str) -> bool:
         if not self.is_connected or not self._redis:
             return False
@@ -356,7 +416,8 @@ class ValkeyCache:
         deleted = 0
         try:
             keys_to_del = []
-            async for k in self._redis.scan_iter(match=f"{prefix}*", count=100):
+            escaped_prefix = _escape_redis_glob(prefix)
+            async for k in self._redis.scan_iter(match=f"{escaped_prefix}*", count=100):
                 keys_to_del.append(k)
                 if len(keys_to_del) >= 100:
                     deleted += await self._redis.delete(*keys_to_del)
@@ -483,6 +544,11 @@ class UnifiedCache:
         else:
             await self.memory.set(key, value, ttl=ttl)
 
+    async def set_nx(self, key: str, value: Any, ttl_seconds: int | None = None) -> bool:
+        if self.is_valkey_active and self.valkey:
+            return await self.valkey.set_nx(key, value, ttl_seconds=ttl_seconds)
+        return await self.memory.set_nx(key, value, ttl_seconds=ttl_seconds)
+
     async def delete(self, key: str) -> bool:
         if self.is_valkey_active:
             return await self.valkey.delete(key)
@@ -512,7 +578,7 @@ class UnifiedCache:
         return {
             "backend": "valkey" if self.is_valkey_active else "memory",
             "connected": self.is_valkey_active,
-            "url": settings.VALKEY_URL if self.is_valkey_active else None,
+            "url": _redact_url_password(settings.VALKEY_URL) if self.is_valkey_active else None,
         }
 
     async def valkey_info(self) -> dict[str, Any]:

@@ -561,8 +561,12 @@
         }
 
         async function logout() {
-            await fetch('/dashboard/api/logout', { method: 'POST' });
+            await fetch('/dashboard/api/logout', { method: 'POST', headers: { 'X-Requested-With': 'fetch' } });
             window.location.reload();
+        }
+
+        function esc(s) {
+            return String(s ?? '').replace(/[&<>"']/g, m => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[m]));
         }
 
         function getMethodBadge(method) {
@@ -571,7 +575,7 @@
             if (m === 'POST') return '<span class="badge badge-method badge-method-post rounded-1 py-1">POST</span>';
             if (m === 'PUT') return '<span class="badge badge-method badge-method-put rounded-1 py-1">PUT</span>';
             if (m === 'DELETE') return '<span class="badge badge-method badge-method-delete rounded-1 py-1">DELETE</span>';
-            return `<span class="badge badge-method bg-secondary rounded-1 py-1">${m}</span>`;
+            return `<span class="badge badge-method bg-secondary rounded-1 py-1">${esc(m)}</span>`;
         }
 
         function getStatusBadge(code) {
@@ -754,12 +758,13 @@
 
             tbody.innerHTML = endpoints.map(ep => {
                 const cachePct = ep.count > 0 ? Math.round((ep.cache_hits / ep.count) * 100) : 0;
+                const escPath = esc(ep.path);
                 return `<tr>
                     <td class="ps-3">${getMethodBadge(ep.method)}</td>
-                    <td class="font-monospace text-light text-truncate" style="max-width: 240px;" title="${ep.path}">${ep.path}</td>
+                    <td class="font-monospace text-light text-truncate" style="max-width: 240px;" title="${escPath}">${escPath}</td>
                     <td class="text-end fw-semibold text-light tabular-nums">${Number(ep.count).toLocaleString('de-DE')}</td>
                     <td class="text-end text-warning tabular-nums">${cachePct}%</td>
-                    <td class="text-end text-info tabular-nums pe-3">${ep.avg_ms} ms</td>
+                    <td class="text-end text-info tabular-nums pe-3">${esc(ep.avg_ms)} ms</td>
                 </tr>`;
             }).join('');
         }
@@ -813,7 +818,7 @@
 
         async function resetUpstreamCircuit() {
             try {
-                const res = await fetch('/dashboard/api/circuit/reset', { method: 'POST' });
+                const res = await fetch('/dashboard/api/circuit/reset', { method: 'POST', headers: { 'X-Requested-With': 'fetch' } });
                 if (res.ok) {
                     lastLiveFeedHash = null;
                     await loadLiveFeed();
@@ -825,7 +830,7 @@
 
         async function processOutboxNow() {
             try {
-                const res = await fetch('/dashboard/api/outbox/process', { method: 'POST' });
+                const res = await fetch('/dashboard/api/outbox/process', { method: 'POST', headers: { 'X-Requested-With': 'fetch' } });
                 if (res.ok) {
                     lastLiveFeedHash = null;
                     await loadLiveFeed();
@@ -837,7 +842,7 @@
 
         async function retryAllDeadLetter() {
             try {
-                const res = await fetch('/dashboard/api/outbox/retry-dead-letter', { method: 'POST' });
+                const res = await fetch('/dashboard/api/outbox/retry-dead-letter', { method: 'POST', headers: { 'X-Requested-With': 'fetch' } });
                 if (res.ok) {
                     lastLiveFeedHash = null;
                     await loadLiveFeed();
@@ -849,7 +854,7 @@
 
         async function retryOutboxJob(jobId) {
             try {
-                const res = await fetch(`/dashboard/api/outbox/${encodeURIComponent(jobId)}/retry`, { method: 'POST' });
+                const res = await fetch(`/dashboard/api/outbox/${encodeURIComponent(jobId)}/retry`, { method: 'POST', headers: { 'X-Requested-With': 'fetch' } });
                 if (res.ok) {
                     lastLiveFeedHash = null;
                     await loadLiveFeed();
@@ -861,7 +866,7 @@
 
         async function deleteOutboxJob(jobId) {
             try {
-                const res = await fetch(`/dashboard/api/outbox/${encodeURIComponent(jobId)}`, { method: 'DELETE' });
+                const res = await fetch(`/dashboard/api/outbox/${encodeURIComponent(jobId)}`, { method: 'DELETE', headers: { 'X-Requested-With': 'fetch' } });
                 if (res.ok) {
                     lastLiveFeedHash = null;
                     await loadLiveFeed();
@@ -899,7 +904,6 @@
                 }
             }
 
-            const esc = (s) => String(s || '').replace(/[&<>"']/g, m => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[m]));
             const visibleJobs = (outboxJobs || []).filter(j => j.status !== 'completed');
             tbody.innerHTML = visibleJobs.map(j => {
                 const badgeCls = j.status === 'dead_letter'
@@ -908,11 +912,11 @@
                 return `<tr>
                     <td class="ps-3 font-monospace text-light">${esc(j.operation)}</td>
                     <td><span class="badge ${badgeCls}">${esc(j.status)}</span></td>
-                    <td class="text-secondary tabular-nums">${j.attempts}/${j.max_attempts}</td>
+                    <td class="text-secondary tabular-nums">${esc(j.attempts)}/${esc(j.max_attempts)}</td>
                     <td class="text-secondary text-truncate" style="max-width: 340px;" title="${esc(j.last_error)}">${esc(j.last_error || '-')}</td>
                     <td class="text-end pe-3 text-nowrap">
-                        <button class="btn btn-xs btn-outline-light py-0 px-2 me-1" style="font-size:0.72rem;" onclick="retryOutboxJob('${esc(j.id)}')">Retry</button>
-                        <button class="btn btn-xs btn-outline-danger py-0 px-2" style="font-size:0.72rem;" onclick="deleteOutboxJob('${esc(j.id)}')">×</button>
+                        <button class="btn btn-xs btn-outline-light py-0 px-2 me-1" style="font-size:0.72rem;" data-job-id="${esc(j.id)}" onclick="retryOutboxJob(this.dataset.jobId)">Retry</button>
+                        <button class="btn btn-xs btn-outline-danger py-0 px-2" style="font-size:0.72rem;" data-job-id="${esc(j.id)}" onclick="deleteOutboxJob(this.dataset.jobId)">×</button>
                     </td>
                 </tr>`;
             }).join('');
@@ -939,12 +943,13 @@
                 } else {
                     tbody.innerHTML = data.recent.map(r => {
                         const cacheBadge = r.cached ? '<span class="badge bg-warning bg-opacity-10 text-warning border border-warning border-opacity-25 ms-1" style="font-size: 0.62rem;">HIT</span>' : '';
+                        const escPath = esc(r.path);
                         return `<tr>
-                            <td class="ps-3 text-secondary tabular-nums">${r.time}</td>
+                            <td class="ps-3 text-secondary tabular-nums">${esc(r.time)}</td>
                             <td>${getMethodBadge(r.method)}</td>
-                            <td class="font-monospace text-light text-truncate" style="max-width: 210px;" title="${r.path}">${r.path}${cacheBadge}</td>
+                            <td class="font-monospace text-light text-truncate" style="max-width: 210px;" title="${escPath}">${escPath}${cacheBadge}</td>
                             <td>${getStatusBadge(r.status_code)}</td>
-                            <td class="text-end text-secondary tabular-nums pe-3">${r.duration_ms} ms</td>
+                            <td class="text-end text-secondary tabular-nums pe-3">${esc(r.duration_ms)} ms</td>
                         </tr>`;
                     }).join('');
                 }
@@ -969,14 +974,15 @@
                         errorsSec.style.display = 'block';
                         errorsBadge.textContent = errs.length;
                         errorsBody.innerHTML = errs.map(err => {
-                            const escBegruendung = (err.begruendung || err.message || '').replace(/[&<>"']/g, m => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[m]));
-                            const escPath = (err.path || '').replace(/[&<>"']/g, m => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[m]));
+                            const escBegruendung = esc(err.begruendung || err.message || '');
+                            const escPath = esc(err.path || '');
+                            const escType = esc(err.error_type || 'Error');
                             return `<tr>
-                                <td class="ps-3 text-secondary tabular-nums">${err.time || ''}</td>
+                                <td class="ps-3 text-secondary tabular-nums">${esc(err.time || '')}</td>
                                 <td>${getMethodBadge(err.method)}</td>
                                 <td class="font-monospace text-light text-truncate" style="max-width: 180px;" title="${escPath}">${escPath}</td>
                                 <td>${getStatusBadge(err.status_code)}</td>
-                                <td><span class="badge bg-danger bg-opacity-10 text-danger border border-danger border-opacity-25">${err.error_type || 'Error'}</span></td>
+                                <td><span class="badge bg-danger bg-opacity-10 text-danger border border-danger border-opacity-25">${escType}</span></td>
                                 <td class="text-light pe-3" style="max-width: 420px; word-break: break-word;" title="${escBegruendung}">${escBegruendung}</td>
                             </tr>`;
                         }).join('');
@@ -991,7 +997,7 @@
 
         async function clearGatewayErrors() {
             try {
-                const res = await fetch('/dashboard/api/errors', { method: 'DELETE' });
+                const res = await fetch('/dashboard/api/errors', { method: 'DELETE', headers: { 'X-Requested-With': 'fetch' } });
                 if (res.ok) {
                     lastLiveFeedHash = null;
                     await loadLiveFeed();
@@ -1089,7 +1095,7 @@
             btn.disabled = true;
             btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" role="status"></span> Leere...';
             try {
-                const resp = await fetch('/dashboard/api/cache/clear', { method: 'POST' });
+                const resp = await fetch('/dashboard/api/cache/clear', { method: 'POST', headers: { 'X-Requested-With': 'fetch' } });
                 const data = await resp.json();
                 if (resp.ok && data.success) {
                     btn.innerHTML = '{{icon:circle-check:me-1}} Geleert!';

@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from app.core.cache import cache
 from app.core.client import FsmException, fsm_client
 from app.core.config import settings
+from app.core.validation import validate_iso_date, validate_safe_id
 from app.schemas.kontrolle import (
     ArbeitszeitSummary,
     KontrolleLeistung,
@@ -39,7 +40,8 @@ async def get_kontrolle(
     refresh: bool = Query(default=False, description="Cache überspringen und frisch von FSM abrufen"),
 ) -> KontrolleResponse:
     force_refresh = refresh or request.headers.get("x-refresh-cache") == "1"
-    clean_fl_id = fahrlehrer_id.strip()
+    clean_fl_id = validate_safe_id(fahrlehrer_id, "Fahrlehrer-ID")
+    datum = validate_iso_date(datum, "Datum")
     cache_key = f"kontrolle:{clean_fl_id}:{datum}"
 
     if not force_refresh:

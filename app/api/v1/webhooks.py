@@ -3,17 +3,47 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import hmac
 import logging
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 
 from app.core.cache import cache
 from app.core.client import FsmException, fsm_client
+from app.core.config import settings
 from app.core.outbox import is_transient_fsm_error, outbox_queue, resolve_outbox_mode
+from app.core.validation import validate_safe_id
 from app.schemas.webhooks import SumUpWebhookEvent, SumUpWebhookResponse
 
 logger = logging.getLogger("fsm_gateway.api.webhooks")
 router = APIRouter(prefix="/webhooks", tags=["Webhooks"])
+
+ALLOWED_SUMUP_STATUSES = {"SUCCESSFUL", "PAID"}
+
+
+async def _verify_webhook_signature(request: Request) -> None:
+    secret = settings.SUMUP_WEBHOOK_SECRET.strip()
+    if not secret:
+        return
+    sig_header = (
+        request.headers.get("x-sumup-signature")
+        or request.headers.get("x-webhook-signature")
+        or ""
+    ).strip()
+    if not sig_header:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Fehlende Webhook-Signatur.",
+        )
+    provided_sig = sig_header.removeprefix("sha256=").strip().lower()
+    raw_body = await request.body()
+    expected_sig = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(provided_sig, expected_sig):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Ungültige Webhook-Signatur.",
+        )
 
 
 @router.post(
@@ -27,12 +57,24 @@ async def handle_sumup_webhook(
     response: Response,
     payload: SumUpWebhookEvent,
 ) -> SumUpWebhookResponse:
-    event_key = payload.resource_id or payload.id
-    logger.info("SumUp Webhook empfangen: Key=%s, Typ=%s, Betrag=%s", event_key, payload.event_type, payload.amount)
+    await _verify_webhook_signature(request)
 
-    # 1. Idempotency Check: Prevent duplicate payment bookings
-    if event_key:
-        idempotency_cache_key = f"fsm:webhook:processed:{event_key}"
+    event_key = payload.resource_id or payload.id
+    logger.info("SumUp Webhook empfangen: Key=%s, Typ=%s, Betrag=%s, Status=%s", event_key, payload.event_type, payload.amount, payload.status)
+
+    # 1. Status allowlist check (ignore FAILED/CANCELLED/REFUNDED/PENDING etc.)
+    if payload.status is not None and payload.status.strip().upper() not in ALLOWED_SUMUP_STATUSES:
+        logger.info("SumUp Webhook %s ignoriert (Status=%s).", event_key, payload.status)
+        return SumUpWebhookResponse(
+            success=False,
+            action_taken="ignored_status",
+            betrag=payload.amount,
+            message=f"Webhook-Status '{payload.status}' wird nicht verbucht.",
+        )
+
+    # 2. Idempotency Check: Prevent duplicate payment bookings
+    idempotency_cache_key = f"fsm:webhook:processed:{event_key}" if event_key else None
+    if idempotency_cache_key:
         already_processed = await cache.get(idempotency_cache_key)
         if already_processed:
             logger.info("SumUp Webhook %s wurde bereits verarbeitet. Überspringe erneute Buchung.", event_key)
@@ -84,6 +126,8 @@ async def handle_sumup_webhook(
             message="Kein passender Schüler anhand der SumUp-Zahlungsdaten gefunden.",
         )
 
+    clean_target_sid = validate_safe_id(str(target_student_uuid), "Schüler-ID")
+
     # 2. Book payment into FSM
     booking_text = f"SumUp Zahlung ({payload.resource_id or payload.id or 'Webhook'})"
     if payload.description:
@@ -92,7 +136,7 @@ async def handle_sumup_webhook(
     outbox_mode = resolve_outbox_mode(request.headers.get("x-outbox-mode"))
     idempotency_key = f"sumup:{event_key}" if event_key else request.headers.get("idempotency-key")
     job_payload = {
-        "student_uuid": str(target_student_uuid).strip(),
+        "student_uuid": clean_target_sid,
         "betrag": float(amount),
         "datum": booking_date,
         "zahlungsart": "SumUp / Kartenzahlung",
@@ -114,16 +158,35 @@ async def handle_sumup_webhook(
         return SumUpWebhookResponse(
             success=True,
             action_taken="queued_payment",
-            student_uuid=str(target_student_uuid).strip(),
+            student_uuid=clean_target_sid,
             betrag=amount,
             message=f"SumUp-Zahlung über {amount:.2f} € in Outbox-Queue eingereiht (Job {job['id']}).",
             queued=True,
             job_id=job["id"],
         )
 
+    # Atomic idempotency lock before calling create_zahlung
+    lock_acquired = False
+    if idempotency_cache_key:
+        lock_acquired = await cache.set_nx(
+            idempotency_cache_key,
+            {"status": "processing", "student_uuid": clean_target_sid, "betrag": amount},
+            ttl_seconds=120,
+        )
+        if not lock_acquired:
+            existing = await cache.get(idempotency_cache_key) or {}
+            logger.info("SumUp Webhook %s bereits in Verarbeitung/verbucht (atomic lock).", event_key)
+            return SumUpWebhookResponse(
+                success=True,
+                action_taken="already_processed",
+                student_uuid=existing.get("student_uuid"),
+                betrag=existing.get("betrag"),
+                message="Zahlung wurde bereits verarbeitet oder ist in Bearbeitung (Idempotenz).",
+            )
+
     try:
         await fsm_client.create_zahlung(
-            student_uuid=target_student_uuid,
+            student_uuid=clean_target_sid,
             betrag=float(amount),
             datum=booking_date,
             zahlungsart="SumUp / Kartenzahlung",
@@ -132,15 +195,14 @@ async def handle_sumup_webhook(
         )
 
         # Mark as processed in cache for 48 hours (172800s)
-        if event_key:
+        if idempotency_cache_key:
             await cache.set(
-                f"fsm:webhook:processed:{event_key}",
-                {"student_uuid": target_student_uuid, "betrag": amount},
+                idempotency_cache_key,
+                {"student_uuid": clean_target_sid, "betrag": amount},
                 ttl=172800,
             )
 
         # Invalidate student cache
-        clean_target_sid = str(target_student_uuid).strip()
         await cache.delete_prefix(f"schueler:leistungen:{clean_target_sid}")
         await cache.delete_prefix(f"schueler:details:{clean_target_sid}")
         await cache.delete_prefix(f"schueler:fahrstunden:{clean_target_sid}")
@@ -156,6 +218,8 @@ async def handle_sumup_webhook(
             message=f"Zahlung über {amount:.2f} € für Schüler {matched_student_name or clean_target_sid} erfolgreich in FSM eingebucht.",
         )
     except FsmException as exc:
+        if lock_acquired and idempotency_cache_key:
+            await cache.delete(idempotency_cache_key)
         if outbox_mode == "fallback" and is_transient_fsm_error(exc):
             job = await outbox_queue.enqueue(
                 "sumup_webhook_zahlung",
@@ -169,7 +233,7 @@ async def handle_sumup_webhook(
             return SumUpWebhookResponse(
                 success=True,
                 action_taken="queued_payment",
-                student_uuid=str(target_student_uuid).strip(),
+                student_uuid=clean_target_sid,
                 betrag=amount,
                 message=f"FSM temporär nicht erreichbar – SumUp-Zahlung in Outbox-Queue gesichert (Job {job['id']}).",
                 queued=True,
@@ -181,6 +245,8 @@ async def handle_sumup_webhook(
             detail=f"Automatisches Einbuchen fehlgeschlagen: {exc}",
         )
     except Exception as exc:
+        if lock_acquired and idempotency_cache_key:
+            await cache.delete(idempotency_cache_key)
         logger.error("Fehler beim automatischen Einbuchen der SumUp-Zahlung: %s", exc)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

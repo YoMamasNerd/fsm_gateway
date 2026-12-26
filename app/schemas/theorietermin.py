@@ -31,7 +31,7 @@ class TheorieterminCreateItem(BaseModel):
 class TheorieterminBulkCreateRequest(BaseModel):
     """Payload to create the full day/topic schedule for a course in one call."""
 
-    termine: list[TheorieterminCreateItem] = Field(..., min_length=1)
+    termine: list[TheorieterminCreateItem] = Field(..., min_length=1, max_length=100)
 
 
 class TheorieterminItem(BaseModel):

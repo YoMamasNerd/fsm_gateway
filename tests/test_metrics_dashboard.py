@@ -159,9 +159,24 @@ async def test_dashboard_sso_flow(monkeypatch):
         sso_state = res_sso.cookies["fsm_dash_sso_state"]
 
         # 3. Callback code exchange
+        import time
+        import urllib.parse
+
+        parsed_auth_url = urllib.parse.urlparse(res_sso.headers["location"])
+        auth_qs = urllib.parse.parse_qs(parsed_auth_url.query)
+        url_state = auth_qs["state"][0]
+        url_nonce = auth_qs["nonce"][0]
+
         client.cookies.set("fsm_dash_sso_state", sso_state)
         sample_id_token = "eyJhbGciOiJIUzI1NiJ9." + base64.urlsafe_b64encode(
-            json.dumps({"sub": "usr-123", "preferred_username": "testuser"}).encode()
+            json.dumps({
+                "sub": "usr-123",
+                "preferred_username": "testuser",
+                "aud": "test-client-id",
+                "exp": int(time.time()) + 3600,
+                "nonce": url_nonce,
+                "groups": ["admin"],
+            }).encode()
         ).decode().rstrip("=") + ".signature"
 
         with respx.mock(assert_all_called=True) as respx_mock:
@@ -171,7 +186,7 @@ async def test_dashboard_sso_flow(monkeypatch):
             )
 
             res_callback = await client.get(
-                f"/dashboard/auth/sso/callback?code=auth_code_xyz&state={sso_state}",
+                f"/dashboard/auth/sso/callback?code=auth_code_xyz&state={url_state}",
                 follow_redirects=False,
             )
             assert res_callback.status_code == 302
@@ -184,7 +199,7 @@ async def test_dashboard_sso_flow(monkeypatch):
             assert res_stats.status_code == 200
 
             # 5. Clear cache via dashboard API
-            res_clear = await client.post("/dashboard/api/cache/clear")
+            res_clear = await client.post("/dashboard/api/cache/clear", headers={"X-Requested-With": "fetch"})
             assert res_clear.status_code == 200
             assert res_clear.json()["success"] is True
 

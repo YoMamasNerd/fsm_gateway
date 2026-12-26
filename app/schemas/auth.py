@@ -12,7 +12,7 @@ class AuthStatusResponse(BaseModel):
     fsm_base_url: str = Field(..., description="Target FSM Base URL")
     email: str | None = Field(default=None, description="Configured user email")
     has_api_key: bool = Field(..., description="Whether an FSM API key is present")
-    token_preview: str | None = Field(default=None, description="Masked token preview")
+    has_token: bool = Field(..., description="Whether a token is currently stored")
 
 
 class LoginRequest(BaseModel):
@@ -27,4 +27,4 @@ class LoginResponse(BaseModel):
 
     success: bool = Field(..., description="Whether login was successful")
     message: str = Field(..., description="Status message")
-    token_preview: str | None = Field(default=None, description="Masked token preview")
+    has_token: bool = Field(..., description="Whether a fresh token was obtained")

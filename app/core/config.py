@@ -147,6 +147,18 @@ class Settings(BaseSettings):
         default="",
         description="Optional fallback password to protect /dashboard alongside or instead of VoidAuth SSO",
     )
+    DASHBOARD_SESSION_SECRET: str = Field(
+        default="",
+        description="HMAC secret for signing dashboard session cookies (auto-generated per process if empty)",
+    )
+    CORS_ALLOWED_ORIGINS: str = Field(
+        default="",
+        description="Comma-separated list of allowed CORS origins (disabled when empty)",
+    )
+    SUMUP_WEBHOOK_SECRET: str = Field(
+        default="",
+        description="Optional HMAC-SHA256 shared secret for verifying SumUp webhook signatures",
+    )
     METRICS_DB_PATH: str = Field(
         default="data/metrics.db",
         description="Path to SQLite metrics database file",
@@ -197,6 +209,18 @@ class Settings(BaseSettings):
         default="",
         description="Custom Redirect URI override (optional)",
     )
+    VOIDAUTH_ADMIN_GROUPS: str = Field(
+        default="buero,admin,office,leitung",
+        description="Comma-separated VoidAuth groups allowed to access the dashboard (fail-closed if non-empty)",
+    )
+
+    @property
+    def allowed_admin_groups(self) -> set[str]:
+        return {g.strip().lower() for g in self.VOIDAUTH_ADMIN_GROUPS.split(",") if g.strip()}
+
+    @property
+    def cors_allowed_origins(self) -> list[str]:
+        return [o.strip() for o in self.CORS_ALLOWED_ORIGINS.split(",") if o.strip()]
 
     @property
     def VOIDAUTH_ENABLED(self) -> bool:

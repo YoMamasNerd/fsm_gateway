@@ -9,6 +9,7 @@ import logging
 from fastapi import APIRouter, HTTPException, Path, status
 
 from app.core.client import FsmException, fsm_client
+from app.core.validation import validate_safe_id
 from app.schemas.theorietermin import (
     TheorieterminActionResponse,
     TheorieterminBulkCreateRequest,
@@ -43,7 +44,7 @@ def _map_termin(data: dict) -> TheorieterminItem:
 async def list_theorietermine(
     kurs_id: str = Path(..., description="FSM UUID des Kurses"),
 ) -> TheorieterminListResponse:
-    clean_id = kurs_id.strip()
+    clean_id = validate_safe_id(kurs_id, "Kurs-ID")
     try:
         rows = await fsm_client.get_kurs_termine(clean_id)
         termine = [_map_termin(r) for r in rows if isinstance(r, dict) and r.get("id")]
@@ -69,7 +70,7 @@ async def create_theorietermine(
     payload: TheorieterminBulkCreateRequest,
     kurs_id: str = Path(..., description="FSM UUID des Kurses"),
 ) -> TheorieterminBulkCreateResponse:
-    clean_id = kurs_id.strip()
+    clean_id = validate_safe_id(kurs_id, "Kurs-ID")
     for item in payload.termine:
         if item.bis <= item.von:
             raise HTTPException(
@@ -106,7 +107,7 @@ async def update_theorietermin(
     payload: TheorieterminUpdateRequest,
     termin_id: str = Path(..., description="FSM UUID des Theorietermins"),
 ) -> TheorieterminActionResponse:
-    clean_id = termin_id.strip()
+    clean_id = validate_safe_id(termin_id, "Termin-ID")
     try:
         await fsm_client.update_theorietermin(
             termin_id=clean_id,
@@ -135,7 +136,7 @@ async def update_theorietermin(
 async def delete_theorietermin(
     termin_id: str = Path(..., description="FSM UUID des zu löschenden Theorietermins"),
 ) -> TheorieterminActionResponse:
-    clean_id = termin_id.strip()
+    clean_id = validate_safe_id(termin_id, "Termin-ID")
     try:
         success = await fsm_client.delete_theorietermin(termin_id=clean_id)
         return TheorieterminActionResponse(success=success, deleted_id=clean_id)

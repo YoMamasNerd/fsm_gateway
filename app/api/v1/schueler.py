@@ -11,6 +11,7 @@ from app.core.cache import cache
 from app.core.client import FsmException, fsm_client
 from app.core.config import settings
 from app.core.outbox import is_transient_fsm_error, outbox_queue, resolve_outbox_mode
+from app.core.validation import validate_safe_id
 from app.schemas.ausbildung import AusbildungItem, AusbildungListResponse, KarteikarteResponse
 from app.schemas.preislisten import PreispositionenResponse, PreispositionItem
 from app.schemas.schueler import (
@@ -163,7 +164,7 @@ async def search_schueler_get(
     nachname: str | None = Query(default=None, alias="name", description="Nachname"),
     kartei_nr: str | None = Query(default=None, alias="karteiNr", description="Karteinummer"),
     only_active: bool = Query(default=True, description="Nur aktive Schüler"),
-    count: int = Query(default=5000, description="Anzahl Ergebnisse"),
+    count: int = Query(default=5000, ge=1, le=5000, description="Anzahl Ergebnisse"),
     index: int = Query(default=0, description="Offset Index"),
     refresh: bool = Query(default=False, description="Erzwingt Live-Abruf"),
 ) -> SchuelerSucheResponse:
@@ -192,7 +193,7 @@ async def get_schueler_details(
     student_uuid: str = Path(..., description="FSM Schüler-UUID"),
     refresh: bool = Query(default=False, description="Erzwingt Live-Abruf"),
 ) -> SchuelerDetails:
-    clean_uuid = student_uuid.strip()
+    clean_uuid = validate_safe_id(student_uuid, "Schüler-ID")
     cache_key = f"schueler:details:{clean_uuid}"
     force_refresh = refresh or request.headers.get("x-refresh-cache") == "1"
 
@@ -308,7 +309,7 @@ async def get_schueler_ausbildung(
     student_uuid: str = Path(..., description="FSM Schüler-UUID"),
     refresh: bool = Query(default=False, description="Erzwingt Live-Abruf"),
 ) -> AusbildungListResponse:
-    clean_uuid = student_uuid.strip()
+    clean_uuid = validate_safe_id(student_uuid, "Schüler-ID")
     cache_key = f"schueler:ausbildung:{clean_uuid}"
     force_refresh = refresh or request.headers.get("x-refresh-cache") == "1"
 
@@ -349,7 +350,7 @@ async def get_schueler_karteikarte(
     student_uuid: str = Path(..., description="FSM Schüler-UUID"),
     refresh: bool = Query(default=False, description="Erzwingt Live-Abruf"),
 ) -> KarteikarteResponse:
-    clean_uuid = student_uuid.strip()
+    clean_uuid = validate_safe_id(student_uuid, "Schüler-ID")
     cache_key = f"schueler:kartei:{clean_uuid}"
     force_refresh = refresh or request.headers.get("x-refresh-cache") == "1"
 
@@ -406,7 +407,7 @@ async def get_schueler_theorie(
     student_uuid: str = Path(..., description="FSM Schüler-UUID"),
     refresh: bool = Query(default=False, description="Erzwingt Live-Abruf"),
 ) -> TheoriestundenResponse:
-    clean_uuid = student_uuid.strip()
+    clean_uuid = validate_safe_id(student_uuid, "Schüler-ID")
     cache_key = f"schueler:theorie:{clean_uuid}"
     force_refresh = refresh or request.headers.get("x-refresh-cache") == "1"
 
@@ -470,7 +471,7 @@ async def get_theorie_vorlage(
     response: Response,
     student_uuid: str = Path(..., description="FSM Schüler-UUID"),
 ) -> TheoriestundeVorlageResponse:
-    clean_uuid = student_uuid.strip()
+    clean_uuid = validate_safe_id(student_uuid, "Schüler-ID")
     try:
         raw = await fsm_client.get_theoriestunde_vorlage(student_uuid=clean_uuid)
         response.headers["X-Cache-Hit"] = "0"
@@ -508,7 +509,7 @@ async def create_schueler_theoriestunde(
     payload: TheoriestundeCreateRequest,
     student_uuid: str = Path(..., description="FSM Schüler-UUID"),
 ) -> dict[str, Any]:
-    clean_uuid = student_uuid.strip()
+    clean_uuid = validate_safe_id(student_uuid, "Schüler-ID")
     outbox_mode = resolve_outbox_mode(request.headers.get("x-outbox-mode"))
     idempotency_key = request.headers.get("idempotency-key")
     job_payload = {
@@ -603,7 +604,7 @@ async def get_schueler_preise(
     student_uuid: str = Path(..., description="FSM Schüler-UUID"),
     refresh: bool = Query(default=False, description="Cache überspringen"),
 ) -> PreispositionenResponse:
-    clean_uuid = student_uuid.strip()
+    clean_uuid = validate_safe_id(student_uuid, "Schüler-ID")
     force_refresh = refresh or request.headers.get("x-refresh-cache") == "1"
     cache_key = f"schueler:preise:{clean_uuid}"
 
@@ -663,7 +664,7 @@ async def update_schueler_klasse_endpoint(
     payload: UpdateStudentKlasseRequest,
     student_uuid: str = Path(..., description="FSM Schüler-UUID"),
 ) -> UpdateStudentKlasseResponse:
-    clean_uuid = student_uuid.strip()
+    clean_uuid = validate_safe_id(student_uuid, "Schüler-ID")
     try:
         res = await fsm_client.update_schueler_klasse(
             student_uuid=clean_uuid,
@@ -697,7 +698,7 @@ async def update_schueler_fahrlehrer_endpoint(
     payload: UpdateStudentFahrlehrerRequest,
     student_uuid: str = Path(..., description="FSM Schüler-UUID"),
 ) -> UpdateStudentFahrlehrerResponse:
-    clean_uuid = student_uuid.strip()
+    clean_uuid = validate_safe_id(student_uuid, "Schüler-ID")
     try:
         res = await fsm_client.update_schueler_fahrlehrer(
             student_uuid=clean_uuid,

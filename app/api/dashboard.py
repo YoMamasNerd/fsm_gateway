@@ -134,7 +134,11 @@ def _is_authenticated(
     cookie_token: str | None = None,
     auth_header: str | None = None,
 ) -> bool:
-    """Checks if the user is authorized to access the dashboard."""
+    """Checks if the user is authorized to access the dashboard via SSO or session cookie.
+
+    HTTP Basic Auth is intentionally disabled because it bypassed login rate limiting.
+    """
+    del auth_header  # kept only for call-site compatibility during transition
     # Fail-closed: if neither password nor VoidAuth SSO is configured, deny access
     if not settings.DASHBOARD_PASSWORD and not settings.VOIDAUTH_ENABLED:
         return False
@@ -143,22 +147,11 @@ def _is_authenticated(
     if cookie_token and _verify_sso_session_token(cookie_token):
         return True
 
-    # 2. Check password-derived cookie
+    # 2. Check password-derived cookie (issued only via rate-limited login endpoint)
     if settings.DASHBOARD_PASSWORD:
         expected_token = _generate_session_token(settings.DASHBOARD_PASSWORD)
         if cookie_token and hmac.compare_digest(cookie_token, expected_token):
             return True
-
-        # 3. Check HTTP Basic Auth header
-        if auth_header and auth_header.startswith("Basic "):
-            try:
-                encoded = auth_header.split(" ", 1)[1]
-                decoded = base64.b64decode(encoded).decode("utf-8")
-                _, password = decoded.split(":", 1)
-                if hmac.compare_digest(password, settings.DASHBOARD_PASSWORD):
-                    return True
-            except Exception:
-                pass
 
     return False
 
